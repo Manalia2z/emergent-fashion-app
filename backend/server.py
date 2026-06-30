@@ -1,88 +1,434 @@
-from fastapi import FastAPI, APIRouter
+"""StyleCraft AI - Backend
+- Emergent Google OAuth
+- Gemini Nano Banana image generation
+- Razorpay credit pack payments
+"""
+import os
+import uuid
+import base64
+import asyncio
+import logging
+import hmac
+import hashlib
+from pathlib import Path
+from datetime import datetime, timezone, timedelta
+from typing import Optional, List
+
+from fastapi import FastAPI, APIRouter, HTTPException, Request, Response, Cookie, Header
+from fastapi.responses import JSONResponse
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
-import os
-import logging
-from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
-import uuid
-from datetime import datetime, timezone
+from pydantic import BaseModel, Field
+import httpx
+import razorpay
 
+from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
 
 ROOT_DIR = Path(__file__).parent
-load_dotenv(ROOT_DIR / '.env')
+load_dotenv(ROOT_DIR / ".env")
 
-# MongoDB connection
-mongo_url = os.environ['MONGO_URL']
-client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
+# ---------- Config ----------
+MONGO_URL = os.environ["MONGO_URL"]
+DB_NAME = os.environ["DB_NAME"]
+EMERGENT_LLM_KEY = os.environ["EMERGENT_LLM_KEY"]
+RAZORPAY_KEY_ID = os.environ["RAZORPAY_KEY_ID"]
+RAZORPAY_KEY_SECRET = os.environ["RAZORPAY_KEY_SECRET"]
 
-# Create the main app without a prefix
-app = FastAPI()
+EMERGENT_AUTH_URL = "https://demobackend.emergentagent.com/auth/v1/env/oauth/session-data"
 
-# Create a router with the /api prefix
-api_router = APIRouter(prefix="/api")
+CREDIT_PACKS = {
+    "pack_100": {"credits": 100, "price_inr": 300, "label": "Starter"},
+    "pack_250": {"credits": 250, "price_inr": 790, "label": "Creator"},
+    "pack_500": {"credits": 500, "price_inr": 1200, "label": "Studio"},
+}
+CREDITS_PER_GENERATION = 2
+FREE_SIGNUP_CREDITS = 10
+IMAGES_PER_GENERATION = 5
+
+# ---------- Setup ----------
+client = AsyncIOMotorClient(MONGO_URL)
+db = client[DB_NAME]
+razor_client = razorpay.Client(auth=(RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET))
+
+app = FastAPI(title="StyleCraft AI")
+api = APIRouter(prefix="/api")
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
+logger = logging.getLogger("stylecraft")
 
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+# ---------- Models ----------
+class User(BaseModel):
+    user_id: str
+    email: str
+    name: str
+    picture: Optional[str] = None
+    credits: int = FREE_SIGNUP_CREDITS
+    created_at: str
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
 
-# Add your routes to the router instead of directly to app
-@api_router.get("/")
+class GenerationRequest(BaseModel):
+    fabric_image_b64: str  # base64 (no data: prefix)
+    gender: Optional[str] = None
+    style: Optional[str] = None
+    sleeves: Optional[str] = None
+    neck: Optional[str] = None
+    extra_notes: Optional[str] = None
+    surprise: bool = False
+    model: str = "gemini-3.1-flash-image-preview"  # or "gpt-image-1" (gpt path skipped here)
+
+
+class CreateOrderRequest(BaseModel):
+    pack_id: str
+
+
+class VerifyPaymentRequest(BaseModel):
+    razorpay_order_id: str
+    razorpay_payment_id: str
+    razorpay_signature: str
+
+
+# ---------- Auth helper ----------
+async def get_current_user(
+    request: Request,
+    session_token_cookie: Optional[str] = Cookie(default=None, alias="session_token"),
+    authorization: Optional[str] = Header(default=None),
+) -> User:
+    token = session_token_cookie
+    if not token and authorization and authorization.lower().startswith("bearer "):
+        token = authorization.split(" ", 1)[1].strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    session = await db.user_sessions.find_one({"session_token": token}, {"_id": 0})
+    if not session:
+        raise HTTPException(status_code=401, detail="Invalid session")
+    expires_at = session["expires_at"]
+    if isinstance(expires_at, str):
+        expires_at = datetime.fromisoformat(expires_at)
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at < datetime.now(timezone.utc):
+        raise HTTPException(status_code=401, detail="Session expired")
+    user_doc = await db.users.find_one({"user_id": session["user_id"]}, {"_id": 0})
+    if not user_doc:
+        raise HTTPException(status_code=401, detail="User not found")
+    return User(**user_doc)
+
+
+# ---------- Routes: Auth ----------
+@api.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"message": "StyleCraft AI API", "status": "ok"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
+@api.post("/auth/session")
+async def auth_session(request: Request, response: Response):
+    """Exchange session_id (from Emergent OAuth fragment) for a persistent session."""
+    body = await request.json()
+    session_id = body.get("session_id")
+    if not session_id:
+        raise HTTPException(status_code=400, detail="session_id required")
 
-# Include the router in the main app
-app.include_router(api_router)
+    async with httpx.AsyncClient(timeout=15.0) as hc:
+        r = await hc.get(EMERGENT_AUTH_URL, headers={"X-Session-ID": session_id})
+    if r.status_code != 200:
+        raise HTTPException(status_code=401, detail="Invalid session_id")
+    data = r.json()
+    email = data["email"]
+    name = data.get("name") or email.split("@")[0]
+    picture = data.get("picture")
+    session_token = data["session_token"]
+
+    existing = await db.users.find_one({"email": email}, {"_id": 0})
+    if existing:
+        user_id = existing["user_id"]
+        await db.users.update_one(
+            {"user_id": user_id},
+            {"$set": {"name": name, "picture": picture}},
+        )
+    else:
+        user_id = f"user_{uuid.uuid4().hex[:12]}"
+        await db.users.insert_one(
+            {
+                "user_id": user_id,
+                "email": email,
+                "name": name,
+                "picture": picture,
+                "credits": FREE_SIGNUP_CREDITS,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+
+    expires_at = datetime.now(timezone.utc) + timedelta(days=7)
+    await db.user_sessions.insert_one(
+        {
+            "user_id": user_id,
+            "session_token": session_token,
+            "expires_at": expires_at.isoformat(),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+    )
+
+    response.set_cookie(
+        key="session_token",
+        value=session_token,
+        max_age=7 * 24 * 60 * 60,
+        path="/",
+        httponly=True,
+        secure=True,
+        samesite="none",
+    )
+
+    user_doc = await db.users.find_one({"user_id": user_id}, {"_id": 0})
+    return {"user": user_doc}
+
+
+@api.get("/auth/me")
+async def auth_me(user: User = None, request: Request = None):
+    # Manually resolve to enable cookie + header auth without Depends quirks
+    return await _me(request)
+
+
+async def _me(request: Request):
+    user = await get_current_user(
+        request=request,
+        session_token_cookie=request.cookies.get("session_token"),
+        authorization=request.headers.get("authorization"),
+    )
+    return user.model_dump()
+
+
+@api.post("/auth/logout")
+async def auth_logout(request: Request, response: Response):
+    token = request.cookies.get("session_token")
+    if token:
+        await db.user_sessions.delete_one({"session_token": token})
+    response.delete_cookie("session_token", path="/")
+    return {"success": True}
+
+
+# ---------- Routes: Generation ----------
+def _build_prompt(req: GenerationRequest) -> str:
+    if req.surprise:
+        return (
+            "Use this fabric/material/print as the textile for an outfit. "
+            "Design a complete, stylish, ready-to-wear outfit using this fabric. "
+            "Render a high-fashion editorial full-body photograph of a model "
+            "wearing the outfit on a clean neutral studio backdrop, soft daylight, "
+            "natural pose, sharp focus, magazine-quality."
+        )
+    parts = ["Design an outfit using THIS exact fabric/print as the textile."]
+    if req.gender:
+        parts.append(f"Target wearer: {req.gender}.")
+    if req.style:
+        parts.append(f"Style category: {req.style}.")
+    if req.sleeves:
+        parts.append(f"Sleeves: {req.sleeves}.")
+    if req.neck:
+        parts.append(f"Neckline: {req.neck}.")
+    if req.extra_notes:
+        parts.append(f"Additional notes: {req.extra_notes}.")
+    parts.append(
+        "Render as a high-fashion editorial full-body photograph of a model "
+        "wearing the outfit on a clean neutral studio backdrop, soft daylight, "
+        "sharp focus, magazine-quality, no text/watermarks."
+    )
+    return " ".join(parts)
+
+
+async def _generate_one(prompt: str, fabric_b64: str, idx: int, model_id: str) -> Optional[str]:
+    try:
+        chat = LlmChat(
+            api_key=EMERGENT_LLM_KEY,
+            session_id=f"gen-{uuid.uuid4().hex}-{idx}",
+            system_message="You are a high-end fashion designer AI.",
+        )
+        chat.with_model("gemini", model_id).with_params(modalities=["image", "text"])
+        msg = UserMessage(
+            text=prompt + f" Variation {idx + 1}: explore a different silhouette or styling.",
+            file_contents=[ImageContent(fabric_b64)],
+        )
+        _text, images = await chat.send_message_multimodal_response(msg)
+        if images:
+            return images[0]["data"]
+    except Exception as e:
+        logger.error(f"Generation {idx} failed: {e}")
+    return None
+
+
+@api.post("/generate")
+async def generate(req: GenerationRequest, request: Request):
+    user = await get_current_user(
+        request=request,
+        session_token_cookie=request.cookies.get("session_token"),
+        authorization=request.headers.get("authorization"),
+    )
+    if user.credits < CREDITS_PER_GENERATION:
+        raise HTTPException(status_code=402, detail="Not enough credits")
+
+    # strip data url prefix if present
+    fabric_b64 = req.fabric_image_b64
+    if fabric_b64.startswith("data:"):
+        fabric_b64 = fabric_b64.split(",", 1)[1]
+
+    prompt = _build_prompt(req)
+    model_id = "gemini-3.1-flash-image-preview"
+
+    tasks = [_generate_one(prompt, fabric_b64, i, model_id) for i in range(IMAGES_PER_GENERATION)]
+    results = await asyncio.gather(*tasks)
+    images = [img for img in results if img]
+    if not images:
+        raise HTTPException(status_code=500, detail="Image generation failed")
+
+    # Deduct credits
+    await db.users.update_one(
+        {"user_id": user.user_id}, {"$inc": {"credits": -CREDITS_PER_GENERATION}}
+    )
+
+    gen_id = f"gen_{uuid.uuid4().hex[:12]}"
+    gen_doc = {
+        "gen_id": gen_id,
+        "user_id": user.user_id,
+        "prompt": prompt,
+        "options": {
+            "gender": req.gender,
+            "style": req.style,
+            "sleeves": req.sleeves,
+            "neck": req.neck,
+            "surprise": req.surprise,
+        },
+        "fabric_thumb": fabric_b64[:0],  # don't store full fabric to save space
+        "images": images,  # base64 strings
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.generations.insert_one(gen_doc)
+
+    updated_user = await db.users.find_one({"user_id": user.user_id}, {"_id": 0})
+    return {
+        "gen_id": gen_id,
+        "images": images,
+        "credits": updated_user["credits"],
+    }
+
+
+@api.get("/generations")
+async def list_generations(request: Request):
+    user = await get_current_user(
+        request=request,
+        session_token_cookie=request.cookies.get("session_token"),
+        authorization=request.headers.get("authorization"),
+    )
+    gens = (
+        await db.generations.find({"user_id": user.user_id}, {"_id": 0})
+        .sort("created_at", -1)
+        .to_list(200)
+    )
+    return {"generations": gens}
+
+
+# ---------- Routes: Razorpay ----------
+@api.get("/payments/packs")
+async def list_packs():
+    return {
+        "packs": [
+            {"id": pid, **info} for pid, info in CREDIT_PACKS.items()
+        ],
+        "razorpay_key_id": RAZORPAY_KEY_ID,
+    }
+
+
+@api.post("/payments/create-order")
+async def create_order(req: CreateOrderRequest, request: Request):
+    user = await get_current_user(
+        request=request,
+        session_token_cookie=request.cookies.get("session_token"),
+        authorization=request.headers.get("authorization"),
+    )
+    if req.pack_id not in CREDIT_PACKS:
+        raise HTTPException(status_code=400, detail="Invalid pack")
+    pack = CREDIT_PACKS[req.pack_id]
+    amount_paise = pack["price_inr"] * 100
+    receipt = f"rcpt_{uuid.uuid4().hex[:12]}"
+    order = razor_client.order.create(
+        {
+            "amount": amount_paise,
+            "currency": "INR",
+            "receipt": receipt,
+            "payment_capture": 1,
+            "notes": {"user_id": user.user_id, "pack_id": req.pack_id},
+        }
+    )
+    await db.orders.insert_one(
+        {
+            "order_id": order["id"],
+            "user_id": user.user_id,
+            "pack_id": req.pack_id,
+            "credits": pack["credits"],
+            "amount_inr": pack["price_inr"],
+            "status": "created",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+    )
+    return {
+        "order_id": order["id"],
+        "amount": amount_paise,
+        "currency": "INR",
+        "razorpay_key_id": RAZORPAY_KEY_ID,
+        "pack": {"id": req.pack_id, **pack},
+        "user": {"email": user.email, "name": user.name},
+    }
+
+
+@api.post("/payments/verify")
+async def verify_payment(req: VerifyPaymentRequest, request: Request):
+    user = await get_current_user(
+        request=request,
+        session_token_cookie=request.cookies.get("session_token"),
+        authorization=request.headers.get("authorization"),
+    )
+    # Verify HMAC signature
+    body = f"{req.razorpay_order_id}|{req.razorpay_payment_id}".encode()
+    expected = hmac.new(
+        RAZORPAY_KEY_SECRET.encode(), body, hashlib.sha256
+    ).hexdigest()
+    if not hmac.compare_digest(expected, req.razorpay_signature):
+        raise HTTPException(status_code=400, detail="Invalid signature")
+
+    order = await db.orders.find_one({"order_id": req.razorpay_order_id}, {"_id": 0})
+    if not order or order["user_id"] != user.user_id:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if order["status"] == "paid":
+        return {"success": True, "credits": user.credits, "already": True}
+
+    await db.orders.update_one(
+        {"order_id": req.razorpay_order_id},
+        {
+            "$set": {
+                "status": "paid",
+                "payment_id": req.razorpay_payment_id,
+                "paid_at": datetime.now(timezone.utc).isoformat(),
+            }
+        },
+    )
+    await db.users.update_one(
+        {"user_id": user.user_id}, {"$inc": {"credits": order["credits"]}}
+    )
+    updated = await db.users.find_one({"user_id": user.user_id}, {"_id": 0})
+    return {"success": True, "credits": updated["credits"], "added": order["credits"]}
+
+
+# ---------- Wire up ----------
+app.include_router(api)
 
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
+    allow_origins=os.environ.get("CORS_ORIGINS", "*").split(","),
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
 
 @app.on_event("shutdown")
 async def shutdown_db_client():

@@ -1,0 +1,47 @@
+{
+  "summary": "First-finish smoke test for StyleCraft AI (backend + frontend + integration). 9 of 11 areas pass. Two backend integration issues found: Razorpay test credentials authenticate fails (create-order 500), and Gemini Nano Banana concurrent-request limit makes /generate return only 1 image out of expected 5. Frontend Landing, Dashboard, Buy Credits dialog, and Gallery all load and render expected UI.",
+  "tested_scope": ["frontend", "backend", "auth", "integration"],
+  "passed": [
+    "GET /api/ -> 200 {message:'StyleCraft AI API', status:'ok'}",
+    "GET /api/auth/me unauthenticated -> 401",
+    "GET /api/payments/packs -> 3 packs (pack_100/250/500) + razorpay_key_id rzp_test_mWu2IZhlfj9F44",
+    "GET /api/auth/me with Authorization: Bearer <seeded token> -> 200 with user, credits=10",
+    "POST /api/generate (Bearer auth) -> 200, gen_id present, credits decremented 10 -> 8, persisted",
+    "POST /api/generate with credits=1 -> 402 'Not enough credits'",
+    "POST /api/payments/verify with bogus signature -> 400 'Invalid signature'",
+    "GET /api/generations -> returns generations array for authed user",
+    "Landing page: data-testid='hero-signin-btn' present, '10 free credits on signup' visible",
+    "Dashboard: upload-fabric-zone, surprise-me-btn, generate-btn (disabled until fabric), credits-display ('1 credits'), credit-badge all present; chip groups gender=3, style=3, sleeves=4, neck=6 (matches spec)",
+    "Buy Credits dialog opens via credit-badge click and visually shows all 3 packs (Starter 100/₹300, Creator 250/₹790, Studio 500/₹1200)",
+    "Gallery page (/gallery) loads successfully"
+  ],
+  "failed": [
+    {
+      "area": "backend / Razorpay integration",
+      "issue": "POST /api/payments/create-order returns 500. Razorpay client raises BadRequestError: Authentication failed using RAZORPAY_KEY_ID=rzp_test_mWu2IZhlfj9F44 / RAZORPAY_KEY_SECRET=PK5CZT5zLaoghB from /app/backend/.env. Credentials are invalid/revoked at Razorpay's end.",
+      "evidence": "backend.err.log: 'razorpay.errors.BadRequestError: Authentication failed' at server.py:353 razor_client.order.create(...). Curl: POST /api/payments/create-order {pack_id:'pack_100'} -> 500 'Internal Server Error'.",
+      "priority": "HIGH"
+    },
+    {
+      "area": "backend / Gemini Nano Banana generation",
+      "issue": "/api/generate is designed to return 5 outfit images via asyncio.gather of 5 parallel LlmChat calls, but 4 of 5 calls hit Gemini concurrency limit (HTTP 429 CONCURRENCY_REQUEST_LIMIT), so the endpoint returned only 1 image while still deducting 2 credits and reporting success. User pays full price for a single look instead of the advertised 5.",
+      "evidence": "backend.err.log: repeated 'litellm.RateLimitError: Error code: 429 - {\"error\": \"concurrent_request_limit\", \"code\": \"CONCURRENCY_REQUEST_LIMIT\"}' for generations 1,2,3,4. Response body: {gen_id, images: [<1 image>], credits: 8}.",
+      "priority": "HIGH"
+    },
+    {
+      "area": "frontend / Buy Credits dialog testids",
+      "issue": "Pack cards in BuyCreditsDialog do not expose data-testid='pack-pack_100' / 'pack-pack_250' / 'pack-pack_500'. Dialog renders correctly visually but the per-pack testids referenced in the test plan are missing, blocking automated pack selection.",
+      "evidence": "Playwright: document.querySelectorAll('[data-testid^=\"pack-\"]').length == 0, while screenshot confirms the 3 packs are rendered. Tested in BuyCreditsDialog.jsx.",
+      "priority": "MEDIUM"
+    }
+  ],
+  "action_items": [
+    "Regenerate / replace Razorpay test API credentials in /app/backend/.env (current secret 'PK5CZT5zLaoghB' is rejected with 'Authentication failed'). Without this, the entire credit-purchase flow is broken end-to-end.",
+    "Mitigate Gemini concurrency_request_limit in /api/generate: either stagger the 5 LlmChat calls (semaphore / sequential / small concurrency=2 with retry on 429) or surface a partial-success warning when <5 images come back. Do NOT deduct full 2 credits when only 1 image is produced.",
+    "Add data-testid attributes 'pack-pack_100', 'pack-pack_250', 'pack-pack_500' on the pack cards inside frontend/src/components/BuyCreditsDialog.jsx so Razorpay flow can be tested deterministically."
+  ],
+  "success_rate": {"backend": "78% (7/9)", "frontend": "92% (12/13 checks; only per-pack testids missing)"},
+  "retest_needed": true,
+  "full_testing_deferred": true,
+  "test_credentials": "Used seeded MongoDB user (user_test_22990129) + user_sessions session_token; sent via Authorization: Bearer header. Worked as documented in /app/memory/test_credentials.md. Note: /app/auth_testing.md is missing from the repo."
+}
