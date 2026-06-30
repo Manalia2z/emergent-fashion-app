@@ -1,7 +1,6 @@
-import React, { useRef, useState } from "react";
-import { Sparkles, Coins, Loader2, Download } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Sparkles, Coins, Loader2, Download, UserCheck, UserX } from "lucide-react";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
 import OptionChips from "@/components/OptionChips";
@@ -33,6 +32,25 @@ export default function Dashboard() {
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState(null);
   const [showBuy, setShowBuy] = useState(false);
+  const [useAvatar, setUseAvatar] = useState(!!user?.prefs?.use_avatar);
+  const hasAvatar = !!(user?.avatar?.face_images?.length);
+
+  useEffect(() => {
+    setUseAvatar(!!user?.prefs?.use_avatar && hasAvatar);
+    if (user?.avatar?.gender && !gender) {
+      const g = { Male: "Men", Female: "Women", Child: "Kids" }[user.avatar.gender];
+      if (g) setGender(g);
+    }
+  }, [user?.user_id, user?.prefs?.use_avatar, user?.avatar?.gender, gender, hasAvatar]);
+
+  const toggleAvatar = async (next) => {
+    if (next && !hasAvatar) {
+      toast.error("Create your avatar first in Profile");
+      return;
+    }
+    setUseAvatar(next);
+    try { await api.patch("/prefs", { use_avatar: next }); } catch { /* ignore */ }
+  };
 
   const onGenderChange = (g) => {
     setGender(g);
@@ -69,6 +87,7 @@ export default function Dashboard() {
         filters,
         extra_notes: notes || null,
         surprise,
+        use_avatar: useAvatar,
       });
       setResults(data.images);
       await refresh();
@@ -91,7 +110,7 @@ export default function Dashboard() {
   };
 
   return (
-    <div className="min-h-screen pb-32 md:pb-12 grain">
+    <div className="min-h-screen pb-12 grain">
       <Header onBuyCredits={() => setShowBuy(true)} />
 
       <main className="max-w-6xl mx-auto px-5 md:px-12 pt-8 md:pt-12 grid md:grid-cols-12 gap-8">
@@ -158,12 +177,47 @@ export default function Dashboard() {
 
           <button
             type="button"
-            data-testid="surprise-me-btn"
-            disabled={busy}
-            onClick={() => generate(true)}
-            className="w-full py-3.5 rounded-xl border border-gold bg-[#FDFBF7] text-gold-text font-heading italic text-lg flex items-center justify-center gap-2 hover:bg-gold hover:text-white transition shadow-sm disabled:opacity-50"
+            data-testid="use-avatar-toggle"
+            onClick={() => toggleAvatar(!useAvatar)}
+            className={`w-full p-3 rounded-xl border flex items-center justify-between gap-3 transition
+              ${useAvatar ? "bg-ink text-white border-ink" : "bg-white border-neutral-300 hover:border-ink"}`}
           >
-            <Sparkles className="h-5 w-5" /> Surprise me
+            <div className="flex items-center gap-3">
+              {useAvatar ? <UserCheck className="h-4 w-4 text-gold" /> : <UserX className="h-4 w-4 text-neutral-500" />}
+              <div className="text-left">
+                <div className="text-sm font-medium">Use my avatar</div>
+                <div className={`text-[11px] ${useAvatar ? "text-neutral-300" : "text-neutral-500"}`}>
+                  {hasAvatar ? "Render outfits on you" : "Add face photos in Profile first"}
+                </div>
+              </div>
+            </div>
+            <div className={`relative h-5 w-9 rounded-full transition ${useAvatar ? "bg-gold" : "bg-neutral-300"}`}>
+              <div className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition ${useAvatar ? "left-[18px]" : "left-0.5"}`} />
+            </div>
+          </button>
+
+          <button
+            type="button"
+            data-testid="surprise-me-btn"
+            disabled={busy || fabrics.length === 0}
+            onClick={() => generate(categories.length === 0 && !style && !sleeves && !neck && !Object.keys(filters).length)}
+            className="w-full py-4 rounded-xl bg-ink text-white font-heading italic text-xl flex items-center justify-center gap-2 hover:bg-neutral-800 active:scale-[0.98] transition shadow-xl disabled:opacity-50 relative overflow-hidden"
+          >
+            {busy ? (
+              <span className="flex items-center gap-3">
+                <span className="relative h-5 w-5">
+                  <span className="absolute inset-0 rounded-full border-2 border-gold/30 border-t-gold animate-spin" />
+                </span>
+                <span className="text-base normal-case not-italic tracking-[0.15em] uppercase text-gold">
+                  Tailoring…
+                </span>
+              </span>
+            ) : (
+              <><Sparkles className="h-5 w-5 text-gold" /> Surprise me <span className="text-xs not-italic font-body opacity-70 ml-2">· 2 credits</span></>
+            )}
+            {busy && (
+              <span className="absolute inset-x-0 bottom-0 h-0.5 bg-gradient-to-r from-transparent via-gold to-transparent animate-shimmer" style={{ backgroundSize: "200% 100%" }} />
+            )}
           </button>
         </section>
 
@@ -175,10 +229,14 @@ export default function Dashboard() {
           {busy ? (
             <div className="grid grid-cols-2 gap-3" data-testid="loading-grid">
               {[0,1,2,3].map((i) => (
-                <div key={i} className="shimmer-bg animate-shimmer rounded-2xl aspect-[3/4]" />
+                <div key={i} className="relative shimmer-bg animate-shimmer rounded-2xl aspect-[3/4] overflow-hidden">
+                  <div className="absolute inset-0 flex items-center justify-center">
+                    <Sparkles className="h-8 w-8 text-gold/50 animate-pulse" style={{ animationDelay: `${i * 150}ms` }} />
+                  </div>
+                </div>
               ))}
               <div className="col-span-2 text-center mt-4 text-sm tracking-[0.2em] uppercase text-neutral-500 animate-pulse">
-                Tailoring your vision…
+                {useAvatar ? "Dressing your avatar…" : "Tailoring your vision…"}
               </div>
             </div>
           ) : results ? (
@@ -215,28 +273,6 @@ export default function Dashboard() {
       </main>
 
       <Footer />
-
-      {/* Sticky CTA */}
-      <div className="fixed bottom-0 inset-x-0 z-30 bg-pearl/85 backdrop-blur-xl border-t border-neutral-200 md:static md:bg-transparent md:border-0">
-        <div className="max-w-6xl mx-auto px-5 md:px-12 py-3 md:py-8 flex items-center gap-3">
-          <div className="flex items-center gap-1.5 text-sm text-neutral-600 shrink-0">
-            <Coins className="h-4 w-4 text-gold" />
-            <span data-testid="credits-display">{user?.credits ?? 0} credits</span>
-          </div>
-          <Button
-            data-testid="generate-btn"
-            disabled={busy || fabrics.length === 0}
-            onClick={() => generate(false)}
-            className="flex-1 rounded-full bg-ink hover:bg-neutral-800 text-white text-base py-6 active:scale-[0.98] transition shadow-xl disabled:opacity-50"
-          >
-            {busy ? (
-              <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> Generating…</>
-            ) : (
-              <>Generate · 2 Credits</>
-            )}
-          </Button>
-        </div>
-      </div>
 
       <BuyCreditsDialog open={showBuy} onOpenChange={setShowBuy} />
     </div>

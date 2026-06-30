@@ -66,12 +66,14 @@ class User(BaseModel):
     picture: Optional[str] = None
     credits: int = FREE_SIGNUP_CREDITS
     phone: Optional[str] = None
+    avatar: Optional[dict] = None
+    prefs: Optional[dict] = None
     created_at: str
 
 
 class GenerationRequest(BaseModel):
-    fabric_image_b64: Optional[str] = None  # legacy single
-    fabric_images: Optional[List[str]] = None  # multi (preferred), up to 4
+    fabric_image_b64: Optional[str] = None
+    fabric_images: Optional[List[str]] = None
     gender: Optional[str] = None
     style: Optional[str] = None
     sleeves: Optional[str] = None
@@ -80,12 +82,28 @@ class GenerationRequest(BaseModel):
     filters: Optional[dict] = None
     extra_notes: Optional[str] = None
     surprise: bool = False
+    use_avatar: bool = False
     model: str = "gemini-3.1-flash-image-preview"
 
 
 class ProfileUpdate(BaseModel):
     name: Optional[str] = None
     phone: Optional[str] = None
+
+
+class AvatarUpdate(BaseModel):
+    face_images: Optional[List[str]] = None  # 1-3 base64 face images
+    full_body_image: Optional[str] = None  # optional
+    skin_tone: Optional[str] = None
+    gender: Optional[str] = None
+    hair_type: Optional[str] = None
+    hair_color: Optional[str] = None
+    height: Optional[str] = None
+    body_type: Optional[str] = None
+
+
+class PrefsUpdate(BaseModel):
+    use_avatar: Optional[bool] = None
 
 
 class CreateOrderRequest(BaseModel):
@@ -327,12 +345,41 @@ async def generate(req: GenerationRequest, request: Request):
         if b:
             fabric_list.append(b)
 
-    prompt = _build_prompt(req)
+    # Avatar reference images (face + optional full body) when enabled
+    avatar_images: List[str] = []
+    avatar_prompt = ""
+    if req.use_avatar:
+        u = await db.users.find_one({"user_id": user.user_id}, {"_id": 0, "avatar": 1})
+        av = (u or {}).get("avatar") or {}
+        faces = av.get("face_images") or []
+        if not faces:
+            raise HTTPException(status_code=400, detail="No avatar uploaded yet. Add face images in Profile.")
+        avatar_images = list(faces[:3])
+        if av.get("full_body_image"):
+            avatar_images.append(av["full_body_image"])
+        # Build avatar prompt
+        details = []
+        for key, label in [("gender","gender"),("skin_tone","skin tone"),("hair_type","hair"),("hair_color","hair color"),("height","height"),("body_type","body type")]:
+            if av.get(key):
+                details.append(f"{label}: {av[key]}")
+        avatar_prompt = (
+            " IMPORTANT: The first reference images show the user's FACE (and optionally full body). "
+            "Render this exact same person as the model — preserve their facial features, "
+            "skin tone, hair, body proportions and overall identity. "
+            + (f"Person details: {', '.join(details)}. " if details else "")
+            + "The LAST image(s) show the fabric to be used as the outfit textile. "
+        )
+
+    base_prompt = _build_prompt(req)
+    prompt = avatar_prompt + base_prompt if avatar_prompt else base_prompt
     model_id = "gemini-3.1-flash-image-preview"
+
+    # Concatenate: avatar refs first, then fabric refs
+    image_inputs = avatar_images + fabric_list
 
     # Cap concurrency to 2 to avoid Gemini concurrency_request_limit
     sem = asyncio.Semaphore(2)
-    tasks = [_generate_one(prompt, fabric_list, i, model_id, sem) for i in range(IMAGES_PER_GENERATION)]
+    tasks = [_generate_one(prompt, image_inputs, i, model_id, sem) for i in range(IMAGES_PER_GENERATION)]
     results = await asyncio.gather(*tasks)
     images = [img for img in results if img]
     if not images:
@@ -398,6 +445,47 @@ async def update_profile(body: ProfileUpdate, request: Request):
     if not updates:
         raise HTTPException(status_code=400, detail="No fields to update")
     await db.users.update_one({"user_id": user.user_id}, {"$set": updates})
+    fresh = await db.users.find_one({"user_id": user.user_id}, {"_id": 0})
+    return fresh
+
+
+@api.patch("/avatar")
+async def update_avatar(body: AvatarUpdate, request: Request):
+    user = await get_current_user(
+        request=request,
+        session_token_cookie=request.cookies.get("session_token"),
+        authorization=request.headers.get("authorization"),
+    )
+    incoming = {k: v for k, v in body.model_dump().items() if v is not None}
+    if not incoming:
+        raise HTTPException(status_code=400, detail="No avatar fields to update")
+    # Strip data: prefixes on images
+    if "face_images" in incoming:
+        incoming["face_images"] = [
+            (b.split(",", 1)[1] if isinstance(b, str) and b.startswith("data:") else b)
+            for b in incoming["face_images"][:3]
+        ]
+    if "full_body_image" in incoming and isinstance(incoming["full_body_image"], str) and incoming["full_body_image"].startswith("data:"):
+        incoming["full_body_image"] = incoming["full_body_image"].split(",", 1)[1]
+
+    existing = (await db.users.find_one({"user_id": user.user_id}, {"_id": 0, "avatar": 1}) or {}).get("avatar") or {}
+    merged = {**existing, **incoming}
+    await db.users.update_one({"user_id": user.user_id}, {"$set": {"avatar": merged}})
+    fresh = await db.users.find_one({"user_id": user.user_id}, {"_id": 0})
+    return fresh
+
+
+@api.patch("/prefs")
+async def update_prefs(body: PrefsUpdate, request: Request):
+    user = await get_current_user(
+        request=request,
+        session_token_cookie=request.cookies.get("session_token"),
+        authorization=request.headers.get("authorization"),
+    )
+    incoming = {k: v for k, v in body.model_dump().items() if v is not None}
+    existing = (await db.users.find_one({"user_id": user.user_id}, {"_id": 0, "prefs": 1}) or {}).get("prefs") or {}
+    merged = {**existing, **incoming}
+    await db.users.update_one({"user_id": user.user_id}, {"$set": {"prefs": merged}})
     fresh = await db.users.find_one({"user_id": user.user_id}, {"_id": 0})
     return fresh
 
