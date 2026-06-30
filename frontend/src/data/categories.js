@@ -109,6 +109,7 @@ export const CATEGORIES = {
 };
 
 export const FILTERS = {
+  Fabric: ["Cotton", "Silk", "Linen", "Wool", "Denim", "Chiffon", "Georgette", "Satin", "Velvet", "Organza", "Polyester", "Nylon", "Lycra", "Rayon", "Cashmere", "Leather", "Khadi", "Brocade", "Net"],
   Fit: ["Slim", "Regular", "Loose", "Tailored", "Oversized", "Bodycon"],
   Occasion: ["Casual", "Formal", "Office", "Party", "Wedding", "Festive", "Beach", "Athletic", "Date Night", "Loungewear"],
   Season: ["Summer", "Winter", "Monsoon", "All-Season"],

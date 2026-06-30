@@ -1,11 +1,13 @@
 import React, { useRef, useState } from "react";
-import { UploadCloud, Sparkles, Coins, X, Loader2, Download } from "lucide-react";
+import { Sparkles, Coins, Loader2, Download } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import Header from "@/components/Header";
+import Footer from "@/components/Footer";
 import OptionChips from "@/components/OptionChips";
 import CategoryPicker from "@/components/CategoryPicker";
 import FilterPicker from "@/components/FilterPicker";
+import FabricUploader from "@/components/FabricUploader";
 import BuyCreditsDialog from "@/components/BuyCreditsDialog";
 import { api } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
@@ -15,72 +17,36 @@ const STYLES = ["Western", "Traditional", "Indo-Western"];
 const SLEEVES = ["Sleeveless", "Half", "3/4", "Full"];
 const NECKS = ["Round", "V-neck", "Boat", "Collar", "Halter", "Square"];
 
-const fileToDataUrl = (file) =>
-  new Promise((resolve, reject) => {
-    const fr = new FileReader();
-    fr.onload = () => resolve(fr.result);
-    fr.onerror = reject;
-    fr.readAsDataURL(file);
-  });
-
 export default function Dashboard() {
   const { user, refresh } = useAuth();
-  const fileRef = useRef(null);
-  const [fabricUrl, setFabricUrl] = useState(null);
-  const [fabricB64, setFabricB64] = useState(null);
-  const [dragging, setDragging] = useState(false);
+  const resultsRef = useRef(null);
+  const [fabrics, setFabrics] = useState([]); // array of dataURLs
 
   const [gender, setGender] = useState(null);
   const [style, setStyle] = useState(null);
   const [sleeves, setSleeves] = useState(null);
   const [neck, setNeck] = useState(null);
-  const [categories, setCategories] = useState([]); // multi-select
-  const [filters, setFilters] = useState({}); // {Fit:..., Occasion:..., etc}
+  const [categories, setCategories] = useState([]);
+  const [filters, setFilters] = useState({});
   const [notes, setNotes] = useState("");
 
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState(null);
   const [showBuy, setShowBuy] = useState(false);
 
-  const handleFile = async (f) => {
-    if (!f) return;
-    if (!f.type.startsWith("image/")) {
-      toast.error("Please upload an image file");
-      return;
-    }
-    if (f.size > 8 * 1024 * 1024) {
-      toast.error("Image too large (max 8MB)");
-      return;
-    }
-    const dataUrl = await fileToDataUrl(f);
-    setFabricUrl(dataUrl);
-    setFabricB64(dataUrl);
-    setResults(null);
-  };
-
-  const onPick = (e) => handleFile(e.target.files?.[0]);
-
-  const onDrop = (e) => {
-    e.preventDefault();
-    setDragging(false);
-    const f = e.dataTransfer?.files?.[0];
-    handleFile(f);
-  };
-
-  const clearFabric = () => {
-    setFabricUrl(null);
-    setFabricB64(null);
-    if (fileRef.current) fileRef.current.value = "";
-  };
-
-  // when gender changes, drop categories that no longer belong (keep simple: clear)
   const onGenderChange = (g) => {
     setGender(g);
     setCategories([]);
   };
 
+  const scrollToResults = () => {
+    setTimeout(() => {
+      resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 50);
+  };
+
   const generate = async (surprise = false) => {
-    if (!fabricB64) {
+    if (fabrics.length === 0) {
       toast.error("Upload a fabric image first");
       return;
     }
@@ -91,9 +57,10 @@ export default function Dashboard() {
     }
     setBusy(true);
     setResults(null);
+    scrollToResults();
     try {
       const { data } = await api.post("/generate", {
-        fabric_image_b64: fabricB64,
+        fabric_images: fabrics,
         gender,
         style,
         sleeves,
@@ -106,6 +73,7 @@ export default function Dashboard() {
       setResults(data.images);
       await refresh();
       toast.success(`Generated ${data.images.length} looks`);
+      scrollToResults();
     } catch (e) {
       const detail = e?.response?.data?.detail;
       if (e?.response?.status === 402) setShowBuy(true);
@@ -135,40 +103,11 @@ export default function Dashboard() {
 
             <button
               type="button"
-              data-testid="upload-fabric-zone"
-              onClick={() => fileRef.current?.click()}
-              onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
-              onDragLeave={() => setDragging(false)}
-              onDrop={onDrop}
-              className={`w-full aspect-[4/3] border-2 border-dashed rounded-2xl flex flex-col items-center justify-center bg-white relative overflow-hidden group transition
-                ${dragging ? "border-ink bg-neutral-50 scale-[1.01]" : "border-neutral-300 hover:border-ink"}`}
+              data-testid="upload-fabric-zone-wrapper"
+              className="block"
             >
-              {fabricUrl ? (
-                <>
-                  <img src={fabricUrl} alt="fabric" className="absolute inset-0 w-full h-full object-cover" />
-                  <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/60 to-transparent text-white text-xs flex justify-between">
-                    <span>Replace fabric</span>
-                    <span
-                      role="button"
-                      data-testid="clear-fabric-btn"
-                      onClick={(e) => { e.stopPropagation(); clearFabric(); }}
-                      className="hover:text-gold flex items-center gap-1"
-                    >
-                      <X className="h-3.5 w-3.5" /> remove
-                    </span>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <UploadCloud className={`h-9 w-9 transition ${dragging ? "text-ink" : "text-neutral-400 group-hover:text-ink"}`} />
-                  <div className="mt-3 font-medium">
-                    {dragging ? "Drop it here" : "Drop a fabric photo"}
-                  </div>
-                  <div className="text-xs text-neutral-500 mt-1">Click or drag · PNG, JPG · up to 8MB</div>
-                </>
-              )}
+              <FabricUploader fabrics={fabrics} setFabrics={setFabrics} />
             </button>
-            <input ref={fileRef} type="file" accept="image/*" hidden onChange={onPick} data-testid="fabric-file-input" />
           </div>
 
           <div className="space-y-6">
@@ -229,17 +168,14 @@ export default function Dashboard() {
         </section>
 
         {/* RIGHT: results */}
-        <section className="md:col-span-7" data-testid="results-panel">
+        <section className="md:col-span-7" data-testid="results-panel" ref={resultsRef}>
           <div className="text-xs tracking-[0.2em] uppercase text-neutral-500 mb-1">Atelier</div>
           <h2 className="font-heading text-3xl mb-6">Your looks</h2>
 
           {busy ? (
             <div className="grid grid-cols-2 gap-3" data-testid="loading-grid">
-              {[0,1,2,3,4].map((i) => (
-                <div
-                  key={i}
-                  className={`shimmer-bg animate-shimmer rounded-2xl ${i === 0 ? "col-span-2 aspect-[16/10]" : "aspect-[3/4]"}`}
-                />
+              {[0,1,2,3].map((i) => (
+                <div key={i} className="shimmer-bg animate-shimmer rounded-2xl aspect-[3/4]" />
               ))}
               <div className="col-span-2 text-center mt-4 text-sm tracking-[0.2em] uppercase text-neutral-500 animate-pulse">
                 Tailoring your vision…
@@ -250,7 +186,7 @@ export default function Dashboard() {
               {results.map((b64, i) => (
                 <div
                   key={i}
-                  className={`relative group rounded-2xl overflow-hidden border border-neutral-200 ${i === 0 ? "col-span-2 aspect-[16/10]" : "aspect-[3/4]"}`}
+                  className="relative group rounded-2xl overflow-hidden border border-neutral-200 aspect-[3/4]"
                   data-testid={`result-image-${i}`}
                 >
                   <img
@@ -271,12 +207,14 @@ export default function Dashboard() {
           ) : (
             <div className="rounded-2xl border border-dashed border-neutral-300 bg-white/60 p-10 text-center text-neutral-500">
               <Sparkles className="h-7 w-7 text-gold mx-auto mb-3" />
-              <p className="font-medium text-ink">Five editorial looks will appear here.</p>
-              <p className="text-sm mt-1">Upload a fabric, set your preferences, then hit Generate.</p>
+              <p className="font-medium text-ink">Four editorial looks will appear here.</p>
+              <p className="text-sm mt-1">Upload your fabric, set your preferences, then hit Generate.</p>
             </div>
           )}
         </section>
       </main>
+
+      <Footer />
 
       {/* Sticky CTA */}
       <div className="fixed bottom-0 inset-x-0 z-30 bg-pearl/85 backdrop-blur-xl border-t border-neutral-200 md:static md:bg-transparent md:border-0">
@@ -287,7 +225,7 @@ export default function Dashboard() {
           </div>
           <Button
             data-testid="generate-btn"
-            disabled={busy || !fabricB64}
+            disabled={busy || fabrics.length === 0}
             onClick={() => generate(false)}
             className="flex-1 rounded-full bg-ink hover:bg-neutral-800 text-white text-base py-6 active:scale-[0.98] transition shadow-xl disabled:opacity-50"
           >

@@ -6,6 +6,9 @@ import { AuthProvider, useAuth } from "@/context/AuthContext";
 import Landing from "@/pages/Landing";
 import Dashboard from "@/pages/Dashboard";
 import Gallery from "@/pages/Gallery";
+import Profile from "@/pages/Profile";
+import Terms from "@/pages/Terms";
+import Privacy from "@/pages/Privacy";
 import AuthCallback from "@/pages/AuthCallback";
 
 function ProtectedRoute({ children }) {
@@ -33,6 +36,8 @@ function AppRouter() {
   return (
     <Routes>
       <Route path="/" element={<Landing />} />
+      <Route path="/terms" element={<Terms />} />
+      <Route path="/privacy" element={<Privacy />} />
       <Route
         path="/dashboard"
         element={
@@ -46,6 +51,14 @@ function AppRouter() {
         element={
           <ProtectedRoute>
             <Gallery />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/profile"
+        element={
+          <ProtectedRoute>
+            <Profile />
           </ProtectedRoute>
         }
       />

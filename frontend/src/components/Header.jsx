@@ -1,6 +1,6 @@
 import React from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { Coins, LogOut, Images, Sparkles } from "lucide-react";
+import { Coins, LogOut, Images, Sparkles, User2 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 
 export default function Header({ onBuyCredits }) {
@@ -37,6 +37,13 @@ export default function Header({ onBuyCredits }) {
             className={`px-3 py-1.5 rounded-full transition ${location.pathname === "/gallery" ? "bg-ink text-white" : "hover:bg-neutral-100"}`}
           >
             <Images className="h-3.5 w-3.5 inline mr-1" /> Gallery
+          </Link>
+          <Link
+            to="/profile"
+            data-testid="nav-profile"
+            className={`px-3 py-1.5 rounded-full transition ${location.pathname === "/profile" ? "bg-ink text-white" : "hover:bg-neutral-100"}`}
+          >
+            <User2 className="h-3.5 w-3.5 inline mr-1" /> Profile
           </Link>
         </nav>
 

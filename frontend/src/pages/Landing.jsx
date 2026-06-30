@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { Sparkles, ArrowRight, ScissorsLineDashed, ImagePlus, Coins } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import Footer from "@/components/Footer";
 
 const FEATURES = [
   { icon: ImagePlus, title: "Upload your fabric", body: "Drop a photo of any material, print, or pattern. We'll build outfits around it." },
@@ -65,16 +66,28 @@ export default function Landing() {
           </h1>
           <p className="mt-6 text-lg text-neutral-600 max-w-xl leading-relaxed">
             Upload any material — silk, denim, block print, brocade — and StyleCraft
-            tailors five magazine-worthy outfits around it in seconds.
+            tailors four magazine-worthy outfits around it in seconds. Perfect for
+            students, fabric shoppers, and tailors who want to see the outfit
+            before they make it.
           </p>
           <div className="mt-10 flex flex-col sm:flex-row items-start sm:items-center gap-4">
-            <Button
-              data-testid="hero-signin-btn"
-              onClick={handleLogin}
-              className="rounded-full bg-ink text-white text-base px-8 py-6 hover:bg-neutral-800 active:scale-[0.98] transition-transform shadow-xl"
-            >
-              Continue with Google <ArrowRight className="ml-2 h-4 w-4" />
-            </Button>
+            {user ? (
+              <Button
+                data-testid="hero-open-studio"
+                onClick={() => navigate("/dashboard")}
+                className="rounded-full bg-ink text-white text-base px-8 py-6 hover:bg-neutral-800 active:scale-[0.98] transition-transform shadow-xl"
+              >
+                Open Studio <ArrowRight className="ml-2 h-4 w-4" />
+              </Button>
+            ) : (
+              <Button
+                data-testid="hero-signin-btn"
+                onClick={handleLogin}
+                className="rounded-full bg-ink text-white text-base px-8 py-6 hover:bg-neutral-800 active:scale-[0.98] transition-transform shadow-xl"
+              >
+                Continue with Google <ArrowRight className="ml-2 h-4 w-4" />
+              </Button>
+            )}
             <div className="flex items-center gap-2 text-sm text-neutral-500">
               <Coins className="h-4 w-4 text-gold" />
               <span>10 free credits on signup</span>
@@ -153,9 +166,7 @@ export default function Landing() {
         </div>
       </section>
 
-      <footer className="border-t border-neutral-200 py-8 text-center text-sm text-neutral-500">
-        StyleCraft AI · Tailored by algorithms, finished by you.
-      </footer>
+      <Footer />
     </div>
   );
 }

@@ -44,7 +44,7 @@ CREDIT_PACKS = {
 }
 CREDITS_PER_GENERATION = 2
 FREE_SIGNUP_CREDITS = 10
-IMAGES_PER_GENERATION = 5
+IMAGES_PER_GENERATION = 4
 
 # ---------- Setup ----------
 client = AsyncIOMotorClient(MONGO_URL)
@@ -65,11 +65,13 @@ class User(BaseModel):
     name: str
     picture: Optional[str] = None
     credits: int = FREE_SIGNUP_CREDITS
+    phone: Optional[str] = None
     created_at: str
 
 
 class GenerationRequest(BaseModel):
-    fabric_image_b64: str  # base64 (no data: prefix)
+    fabric_image_b64: Optional[str] = None  # legacy single
+    fabric_images: Optional[List[str]] = None  # multi (preferred), up to 4
     gender: Optional[str] = None
     style: Optional[str] = None
     sleeves: Optional[str] = None
@@ -78,7 +80,12 @@ class GenerationRequest(BaseModel):
     filters: Optional[dict] = None
     extra_notes: Optional[str] = None
     surprise: bool = False
-    model: str = "gemini-3.1-flash-image-preview"  # or "gpt-image-1" (gpt path skipped here)
+    model: str = "gemini-3.1-flash-image-preview"
+
+
+class ProfileUpdate(BaseModel):
+    name: Optional[str] = None
+    phone: Optional[str] = None
 
 
 class CreateOrderRequest(BaseModel):
@@ -212,21 +219,37 @@ async def auth_logout(request: Request, response: Response):
 
 # ---------- Routes: Generation ----------
 def _build_prompt(req: GenerationRequest) -> str:
+    gender = (req.gender or "").strip()
     if req.surprise:
-        return (
-            "Use this fabric/material/print as the textile for an outfit. "
-            "Design a complete, stylish, ready-to-wear outfit using this fabric. "
-            "Render a high-fashion editorial full-body photograph of a model "
-            "wearing the outfit on a clean neutral studio backdrop, soft daylight, "
-            "natural pose, sharp focus, magazine-quality."
+        gender_clause = (
+            f"STRICT REQUIREMENT: the model in the photo MUST be {gender.lower()}. "
+            if gender else
+            "Pick an appropriate model (adult woman, adult man, or child) and stay consistent. "
         )
-    parts = ["Design an outfit using THIS exact fabric/print as the textile."]
-    if req.gender:
-        parts.append(f"Target wearer: {req.gender}.")
+        return (
+            "Use the provided fabric/material/print as the EXACT textile for the outfit. "
+            "Design a complete, stylish, ready-to-wear outfit using this fabric. "
+            + gender_clause +
+            "Render a high-fashion editorial full-body photograph of a model wearing the outfit "
+            "on a clean neutral studio backdrop, soft daylight, natural pose, sharp focus, "
+            "magazine-quality, no text/watermarks."
+        )
+
+    parts = [
+        "Design an outfit using the provided fabric/print image as the EXACT textile of the garment.",
+    ]
+    if gender:
+        gmap = {"Men": "an adult man", "Women": "an adult woman", "Kids": "a child"}
+        parts.append(
+            f"STRICT REQUIREMENT: the photo MUST show {gmap.get(gender, gender.lower())}. "
+            f"Do NOT generate any other gender. The garment must be tailored for {gender.lower()}."
+        )
     if req.style:
         parts.append(f"Style category: {req.style}.")
     if req.categories:
-        parts.append(f"Garment type(s): {', '.join(req.categories)}.")
+        parts.append(
+            f"The garment must be a {', or '.join(req.categories)} (use exactly one of these categories)."
+        )
     if req.sleeves:
         parts.append(f"Sleeves: {req.sleeves}.")
     if req.neck:
@@ -236,7 +259,13 @@ def _build_prompt(req: GenerationRequest) -> str:
         if flat:
             parts.append("Style filters — " + "; ".join(flat) + ".")
     if req.extra_notes:
-        parts.append(f"Additional notes: {req.extra_notes}.")
+        parts.append(f"Additional notes from the user: {req.extra_notes}.")
+    parts.append(
+        "Render as a high-fashion editorial full-body photograph of the model wearing the outfit "
+        "on a clean neutral studio backdrop, soft daylight, natural pose, sharp focus, "
+        "magazine-quality, no text/watermarks."
+    )
+    return " ".join(parts)
     parts.append(
         "Render as a high-fashion editorial full-body photograph of a model "
         "wearing the outfit on a clean neutral studio backdrop, soft daylight, "
@@ -245,7 +274,7 @@ def _build_prompt(req: GenerationRequest) -> str:
     return " ".join(parts)
 
 
-async def _generate_one(prompt: str, fabric_b64: str, idx: int, model_id: str, sem: asyncio.Semaphore) -> Optional[str]:
+async def _generate_one(prompt: str, fabric_b64_list: List[str], idx: int, model_id: str, sem: asyncio.Semaphore) -> Optional[str]:
     """Generate one image with concurrency cap + retry on 429."""
     async with sem:
         for attempt in range(3):
@@ -258,7 +287,7 @@ async def _generate_one(prompt: str, fabric_b64: str, idx: int, model_id: str, s
                 chat.with_model("gemini", model_id).with_params(modalities=["image", "text"])
                 msg = UserMessage(
                     text=prompt + f" Variation {idx + 1}: explore a different silhouette or styling.",
-                    file_contents=[ImageContent(fabric_b64)],
+                    file_contents=[ImageContent(b) for b in fabric_b64_list],
                 )
                 _text, images = await chat.send_message_multimodal_response(msg)
                 if images:
@@ -285,25 +314,32 @@ async def generate(req: GenerationRequest, request: Request):
     if user.credits < CREDITS_PER_GENERATION:
         raise HTTPException(status_code=402, detail="Not enough credits")
 
-    # strip data url prefix if present
-    fabric_b64 = req.fabric_image_b64
-    if fabric_b64.startswith("data:"):
-        fabric_b64 = fabric_b64.split(",", 1)[1]
+    # Collect fabric image list (new multi field, fallback to legacy single)
+    raw = req.fabric_images if req.fabric_images else ([req.fabric_image_b64] if req.fabric_image_b64 else [])
+    if not raw:
+        raise HTTPException(status_code=400, detail="At least one fabric image is required")
+    if len(raw) > 4:
+        raw = raw[:4]
+    fabric_list: List[str] = []
+    for b in raw:
+        if b and b.startswith("data:"):
+            b = b.split(",", 1)[1]
+        if b:
+            fabric_list.append(b)
 
     prompt = _build_prompt(req)
     model_id = "gemini-3.1-flash-image-preview"
 
     # Cap concurrency to 2 to avoid Gemini concurrency_request_limit
     sem = asyncio.Semaphore(2)
-    tasks = [_generate_one(prompt, fabric_b64, i, model_id, sem) for i in range(IMAGES_PER_GENERATION)]
+    tasks = [_generate_one(prompt, fabric_list, i, model_id, sem) for i in range(IMAGES_PER_GENERATION)]
     results = await asyncio.gather(*tasks)
     images = [img for img in results if img]
     if not images:
         raise HTTPException(status_code=500, detail="Image generation failed. Please try again.")
 
-    # Charge proportionally: only deduct full credits if at least 3 of 5 images were produced.
-    # Otherwise deduct 1 credit so user is not penalised for our throttling.
-    cost = CREDITS_PER_GENERATION if len(images) >= 3 else 1
+    # Charge proportionally: only deduct full credits if at least half the images were produced.
+    cost = CREDITS_PER_GENERATION if len(images) >= (IMAGES_PER_GENERATION // 2 + 1) else 1
     await db.users.update_one(
         {"user_id": user.user_id}, {"$inc": {"credits": -cost}}
     )
@@ -322,7 +358,7 @@ async def generate(req: GenerationRequest, request: Request):
             "filters": req.filters or {},
             "surprise": req.surprise,
         },
-        "fabric_thumb": fabric_b64[:0],  # don't store full fabric to save space
+        "fabric_thumb": fabric_list[0][:0],  # don't store full fabric to save space
         "images": images,  # base64 strings
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -349,6 +385,21 @@ async def list_generations(request: Request):
         .to_list(200)
     )
     return {"generations": gens}
+
+
+@api.patch("/profile")
+async def update_profile(body: ProfileUpdate, request: Request):
+    user = await get_current_user(
+        request=request,
+        session_token_cookie=request.cookies.get("session_token"),
+        authorization=request.headers.get("authorization"),
+    )
+    updates = {k: v for k, v in body.model_dump().items() if v is not None}
+    if not updates:
+        raise HTTPException(status_code=400, detail="No fields to update")
+    await db.users.update_one({"user_id": user.user_id}, {"$set": updates})
+    fresh = await db.users.find_one({"user_id": user.user_id}, {"_id": 0})
+    return fresh
 
 
 # ---------- Routes: Razorpay ----------
