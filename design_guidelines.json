@@ -1,0 +1,116 @@
+{
+  "theme": "LIGHT",
+  "archetype": "5 (Luxury - Light Variant)",
+  "vibe": "High-end bespoke tailoring, editorial fashion, tactile, minimal, elegant",
+  "colors": {
+    "background": "#FAF9F6",
+    "surface": "#FFFFFF",
+    "surface_glass": "rgba(255, 255, 255, 0.8)",
+    "primary": "#0F0F0F",
+    "primary_hover": "#2A2A2A",
+    "secondary": "#E5E5E5",
+    "text_main": "#0F0F0F",
+    "text_muted": "#666666",
+    "accent_gold": "#D4AF37",
+    "accent_gold_text": "#8B6508",
+    "danger": "#722F37"
+  },
+  "typography": {
+    "font_heading": "Playfair Display, serif",
+    "font_body": "Outfit, sans-serif",
+    "hierarchy": {
+      "h1": "text-4xl sm:text-5xl tracking-tight font-heading font-medium text-primary",
+      "h2": "text-2xl sm:text-3xl tracking-tight font-heading font-medium text-primary",
+      "h3": "text-xl sm:text-2xl font-heading text-primary",
+      "body": "text-base font-body text-text_main leading-relaxed",
+      "label": "text-xs font-body tracking-[0.1em] uppercase text-text_muted font-medium"
+    }
+  },
+  "spacing_and_layout": {
+    "container_padding": "p-6 md:p-12",
+    "section_gap": "gap-12 md:gap-24",
+    "item_gap": "gap-4",
+    "bento_grid": "grid grid-cols-1 md:grid-cols-12 gap-6",
+    "border_radius": {
+      "cards": "rounded-2xl",
+      "buttons": "rounded-full",
+      "chips": "rounded-full"
+    }
+  },
+  "components": {
+    "fabric_dropzone": {
+      "style": "aspect-square w-full md:aspect-[4/3] border-2 border-dashed border-secondary bg-surface flex flex-col items-center justify-center rounded-2xl overflow-hidden relative cursor-pointer hover:border-primary transition-colors",
+      "instructions": "Use a large touch target. If an image is uploaded, it should cover the container via object-cover. Add a subtle dark gradient overlay at the bottom if text needs to go over the image."
+    },
+    "selection_chip": {
+      "style": "px-6 py-3 rounded-full border border-secondary text-sm font-body font-medium transition-all duration-200 cursor-pointer",
+      "active_state": "bg-primary text-white border-primary shadow-md",
+      "inactive_state": "bg-transparent text-text_main hover:border-primary/50"
+    },
+    "surprise_me_button": {
+      "style": "w-full py-4 rounded-xl border border-accent_gold bg-[#FDFBF7] text-accent_gold_text font-heading text-lg italic flex items-center justify-center gap-2 hover:bg-accent_gold hover:text-white transition-all shadow-sm",
+      "instructions": "Should feel magical and distinct from standard chips."
+    },
+    "primary_cta": {
+      "style": "w-full py-4 rounded-full bg-primary text-white font-body font-medium text-lg flex justify-center items-center gap-2 hover:bg-primary_hover transition-transform active:scale-[0.98] shadow-xl",
+      "instructions": "Keep sticky at the bottom for mobile screens. Display credit cost inside the button (e.g., 'Generate • 2 Credits')."
+    },
+    "gallery_grid": {
+      "style": "grid grid-cols-2 md:grid-cols-4 gap-4 auto-rows-[200px]",
+      "instructions": "Make the first generated image span 2 columns and 2 rows (col-span-2 row-span-2). The other 4 images take up 1 grid cell each. This creates an editorial bento layout."
+    },
+    "glass_header": {
+      "style": "sticky top-0 z-50 w-full backdrop-blur-xl bg-surface_glass border-b border-secondary/50 flex justify-between items-center px-6 py-4"
+    },
+    "credit_badge": {
+      "style": "flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-accent_gold/10 border border-accent_gold/20 text-accent_gold_text font-body text-sm font-semibold cursor-pointer hover:bg-accent_gold/20 transition-colors"
+    }
+  },
+  "interactions": {
+    "hover": "Subtle scale up (scale-105) for gallery images, smooth border color transitions for chips.",
+    "active": "Scale down (scale-[0.98]) for buttons.",
+    "loading": "Use a blur or pulse skeleton for image generation. Instead of a spinner, use a chic text marquee 'Tailoring your vision...'"
+  },
+  "media": {
+    "images": {
+      "fabric_placeholder_1": {
+        "url": "https://images.unsplash.com/photo-1582609978967-7857a3fa93d8?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDk1Nzl8MHwxfHNlYXJjaHw0fHxmYWJyaWMlMjB0ZXh0dXJlJTIwdGV4dGlsZSUyMHBhdHRlcm58ZW58MHx8fHwxNzgyNzk2OTc5fDA&ixlib=rb-4.1.0&q=85",
+        "description": "Brown and beige striped textile for demo"
+      },
+      "fabric_placeholder_2": {
+        "url": "https://images.unsplash.com/photo-1619459075136-2b53c6153d4f?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDk1Nzl8MHwxfHNlYXJjaHwyfHxmYWJyaWMlMjB0ZXh0dXJlJTIwdGV4dGlsZSUyMHBhdHRlcm58ZW58MHx8fHwxNzgyNzk2OTc5fDA&ixlib=rb-4.1.0&q=85",
+        "description": "Red knit textile for demo"
+      },
+      "generated_fashion_1": {
+        "url": "https://images.unsplash.com/photo-1601597565151-70c4020dc0e1",
+        "description": "Black and white editorial fashion shot for gallery demo"
+      },
+      "generated_fashion_2": {
+        "url": "https://images.pexels.com/photos/33714925/pexels-photo-33714925.jpeg",
+        "description": "Moody red-lit fashion model for gallery demo"
+      },
+      "texture_background": {
+        "url": "https://images.unsplash.com/photo-1615800098779-1be32e60cca3?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1NTJ8MHwxfHNlYXJjaHwxfHxibGFuayUyMGNhbnZhcyUyMHdoaXRlJTIwdGV4dHVyZXxlbnwwfHx8fDE3ODI3OTY5Nzh8MA&ixlib=rb-4.1.0&q=85",
+        "description": "Blank canvas texture for app background"
+      }
+    },
+    "icons": {
+      "library": "lucide-react",
+      "usage": "Use 'Coins' icon for credits, 'UploadCloud' for dropzone, 'Sparkles' for surprise me, 'Download' for saving images."
+    }
+  },
+  "testing": {
+    "rules": "All interactive elements (buttons, chips, form inputs, modals) MUST have data-testid attributes (e.g., data-testid='upload-fabric-zone', data-testid='chip-gender-men', data-testid='generate-btn')."
+  },
+  "instructions_to_main_agent": [
+    "Ensure 'Playfair Display' and 'Outfit' fonts are imported from Google Fonts in index.css.",
+    "Implement the UI with a mobile-first approach. The bottom sticky CTA is crucial for usability.",
+    "For the options (Gender, Outfit Type, Sleeves, Neck Pattern), render them as horizontally scrollable rows of 'selection_chip' styles to save vertical space on mobile.",
+    "Do NOT use standard HTML <select>. Use custom chips.",
+    "The Gallery should have 1 hero image taking up more space (col-span-2 row-span-2) and 4 smaller ones around/below it. Total 5 images.",
+    "Use Lucide-react for the credit coin icon instead of an image, color it with accent_gold.",
+    "Create a 'Buy Credits' dialog (Shadcn Dialog) offering 100 (300 Rs), 250 (790 Rs), and 500 (1200 Rs) packs.",
+    "Add a subtle noise/grain filter over the main background to give a tactile fabric feel.",
+    "Ensure all text has proper contrast against the off-white background."
+  ]
+}
