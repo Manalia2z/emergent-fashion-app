@@ -191,8 +191,8 @@ ADMIN PANEL
 Live URL : https://style-craft-ai-2.preview.emergentagent.com/admin
 Local URL: http://localhost:3000/admin
 
-Login    : admin@stylecraft.ai
-Password : StyleCraft@2026
+Login    : admin@******
+Password : Style*******
 
 (Change in backend/.env — `ADMIN_EMAIL` / `ADMIN_PASSWORD`,
 then restart backend.)
