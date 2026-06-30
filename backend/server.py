@@ -34,6 +34,8 @@ DB_NAME = os.environ["DB_NAME"]
 EMERGENT_LLM_KEY = os.environ["EMERGENT_LLM_KEY"]
 RAZORPAY_KEY_ID = os.environ["RAZORPAY_KEY_ID"]
 RAZORPAY_KEY_SECRET = os.environ["RAZORPAY_KEY_SECRET"]
+ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "admin@stylecraft.ai")
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "StyleCraft@2026")
 
 EMERGENT_AUTH_URL = "https://demobackend.emergentagent.com/auth/v1/env/oauth/session-data"
 
@@ -43,7 +45,9 @@ CREDIT_PACKS = {
     "pack_500": {"credits": 500, "price_inr": 1200, "label": "Studio"},
 }
 CREDITS_PER_GENERATION = 2
-FREE_SIGNUP_CREDITS = 10
+AVATAR_EXTRA_COST = 5
+FREE_SIGNUP_CREDITS = 20
+REFERRAL_BONUS = 10
 IMAGES_PER_GENERATION = 4
 
 # ---------- Setup ----------
@@ -154,6 +158,7 @@ async def auth_session(request: Request, response: Response):
     """Exchange session_id (from Emergent OAuth fragment) for a persistent session."""
     body = await request.json()
     session_id = body.get("session_id")
+    referral_code = body.get("referral_code")
     if not session_id:
         raise HTTPException(status_code=400, detail="session_id required")
 
@@ -176,6 +181,7 @@ async def auth_session(request: Request, response: Response):
         )
     else:
         user_id = f"user_{uuid.uuid4().hex[:12]}"
+        ref_code = f"SC{uuid.uuid4().hex[:6].upper()}"
         await db.users.insert_one(
             {
                 "user_id": user_id,
@@ -183,9 +189,17 @@ async def auth_session(request: Request, response: Response):
                 "name": name,
                 "picture": picture,
                 "credits": FREE_SIGNUP_CREDITS,
+                "ref_code": ref_code,
+                "referred_by": None,
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }
         )
+        # Referral bonus
+        if referral_code:
+            ref = await db.users.find_one({"ref_code": referral_code.upper()}, {"_id": 0})
+            if ref and ref["user_id"] != user_id:
+                await db.users.update_one({"user_id": ref["user_id"]}, {"$inc": {"credits": REFERRAL_BONUS}})
+                await db.users.update_one({"user_id": user_id}, {"$set": {"referred_by": ref["user_id"]}})
 
     expires_at = datetime.now(timezone.utc) + timedelta(days=7)
     await db.user_sessions.insert_one(
@@ -332,6 +346,11 @@ async def generate(req: GenerationRequest, request: Request):
     if user.credits < CREDITS_PER_GENERATION:
         raise HTTPException(status_code=402, detail="Not enough credits")
 
+    # If avatar requested, ensure user has enough credits (base + avatar extra)
+    required = CREDITS_PER_GENERATION + (AVATAR_EXTRA_COST if req.use_avatar else 0)
+    if user.credits < required:
+        raise HTTPException(status_code=402, detail=f"Need {required} credits ({CREDITS_PER_GENERATION} base + {AVATAR_EXTRA_COST} avatar). You have {user.credits}.")
+
     # Collect fabric image list (new multi field, fallback to legacy single)
     raw = req.fabric_images if req.fabric_images else ([req.fabric_image_b64] if req.fabric_image_b64 else [])
     if not raw:
@@ -386,7 +405,8 @@ async def generate(req: GenerationRequest, request: Request):
         raise HTTPException(status_code=500, detail="Image generation failed. Please try again.")
 
     # Charge proportionally: only deduct full credits if at least half the images were produced.
-    cost = CREDITS_PER_GENERATION if len(images) >= (IMAGES_PER_GENERATION // 2 + 1) else 1
+    base_cost = CREDITS_PER_GENERATION if len(images) >= (IMAGES_PER_GENERATION // 2 + 1) else 1
+    cost = base_cost + (AVATAR_EXTRA_COST if req.use_avatar else 0)
     await db.users.update_one(
         {"user_id": user.user_id}, {"$inc": {"credits": -cost}}
     )
@@ -432,6 +452,80 @@ async def list_generations(request: Request):
         .to_list(200)
     )
     return {"generations": gens}
+
+
+@api.get("/referral/me")
+async def referral_me(request: Request):
+    user = await get_current_user(
+        request=request,
+        session_token_cookie=request.cookies.get("session_token"),
+        authorization=request.headers.get("authorization"),
+    )
+    doc = await db.users.find_one({"user_id": user.user_id}, {"_id": 0})
+    code = doc.get("ref_code")
+    if not code:
+        code = f"SC{uuid.uuid4().hex[:6].upper()}"
+        await db.users.update_one({"user_id": user.user_id}, {"$set": {"ref_code": code}})
+    count = await db.users.count_documents({"referred_by": user.user_id})
+    return {"ref_code": code, "referrals": count, "bonus_per_referral": REFERRAL_BONUS}
+
+
+# ---------- Admin ----------
+@api.post("/admin/login")
+async def admin_login(request: Request, response: Response):
+    body = await request.json()
+    if body.get("email") != ADMIN_EMAIL or body.get("password") != ADMIN_PASSWORD:
+        raise HTTPException(status_code=401, detail="Invalid admin credentials")
+    token = f"admin_{uuid.uuid4().hex}"
+    await db.admin_sessions.insert_one({
+        "token": token,
+        "expires_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
+    })
+    return {"token": token}
+
+
+async def require_admin(request: Request) -> bool:
+    auth = request.headers.get("authorization", "")
+    token = auth.split(" ", 1)[1].strip() if auth.lower().startswith("bearer ") else None
+    if not token:
+        raise HTTPException(status_code=401, detail="Admin auth required")
+    sess = await db.admin_sessions.find_one({"token": token})
+    if not sess:
+        raise HTTPException(status_code=401, detail="Invalid admin token")
+    return True
+
+
+@api.get("/admin/users")
+async def admin_users(request: Request):
+    await require_admin(request)
+    users = await db.users.find({}, {"_id": 0, "avatar": 0}).sort("created_at", -1).to_list(500)
+    return {"users": users, "total": len(users)}
+
+
+@api.post("/admin/users/{user_id}/credits")
+async def admin_add_credits(user_id: str, request: Request):
+    await require_admin(request)
+    body = await request.json()
+    delta = int(body.get("delta", 0))
+    if not delta:
+        raise HTTPException(status_code=400, detail="delta required")
+    await db.users.update_one({"user_id": user_id}, {"$inc": {"credits": delta}})
+    fresh = await db.users.find_one({"user_id": user_id}, {"_id": 0, "avatar": 0})
+    return fresh
+
+
+@api.get("/admin/payments")
+async def admin_payments(request: Request):
+    await require_admin(request)
+    orders = await db.orders.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    # enrich with user emails
+    uids = list({o["user_id"] for o in orders})
+    umap = {u["user_id"]: u for u in await db.users.find({"user_id": {"$in": uids}}, {"_id": 0, "user_id": 1, "email": 1, "name": 1}).to_list(500)}
+    for o in orders:
+        u = umap.get(o["user_id"], {})
+        o["user_email"] = u.get("email")
+        o["user_name"] = u.get("name")
+    return {"orders": orders, "total": len(orders)}
 
 
 @api.patch("/profile")

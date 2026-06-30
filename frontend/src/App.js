@@ -9,6 +9,7 @@ import Gallery from "@/pages/Gallery";
 import Profile from "@/pages/Profile";
 import Terms from "@/pages/Terms";
 import Privacy from "@/pages/Privacy";
+import Admin from "@/pages/Admin";
 import AuthCallback from "@/pages/AuthCallback";
 
 function ProtectedRoute({ children }) {
@@ -38,6 +39,7 @@ function AppRouter() {
       <Route path="/" element={<Landing />} />
       <Route path="/terms" element={<Terms />} />
       <Route path="/privacy" element={<Privacy />} />
+      <Route path="/admin" element={<Admin />} />
       <Route
         path="/dashboard"
         element={

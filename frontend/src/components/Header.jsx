@@ -1,12 +1,14 @@
 import React from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { Coins, LogOut, Images, Sparkles, User2 } from "lucide-react";
+import { Coins, LogOut, Images, Sparkles, User2, Gift } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
+import ReferralDialog from "@/components/ReferralDialog";
 
 export default function Header({ onBuyCredits }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const [showRef, setShowRef] = React.useState(false);
 
   const doLogout = async () => {
     await logout();
@@ -49,6 +51,14 @@ export default function Header({ onBuyCredits }) {
 
         <div className="flex items-center gap-2">
           <button
+            data-testid="referral-btn"
+            onClick={() => setShowRef(true)}
+            className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white border border-neutral-200 hover:border-ink text-sm transition"
+            title="Refer & earn"
+          >
+            <Gift className="h-3.5 w-3.5 text-gold" /> Refer
+          </button>
+          <button
             data-testid="credit-badge"
             onClick={onBuyCredits}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gold/10 border border-gold/30 text-gold-text font-medium text-sm hover:bg-gold/20 transition"
@@ -90,6 +100,7 @@ export default function Header({ onBuyCredits }) {
           </Link>
         </div>
       </div>
+      <ReferralDialog open={showRef} onOpenChange={setShowRef} />
     </header>
   );
 }

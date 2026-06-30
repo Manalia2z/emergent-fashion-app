@@ -24,7 +24,10 @@ export default function AuthCallback() {
 
     (async () => {
       try {
-        const { data } = await api.post("/auth/session", { session_id: sessionId });
+        let referral_code = null;
+        try { referral_code = sessionStorage.getItem("ref_code") || null; } catch { /* ignore */ }
+        const { data } = await api.post("/auth/session", { session_id: sessionId, referral_code });
+        try { sessionStorage.removeItem("ref_code"); } catch { /* ignore */ }
         await refresh();
         navigate("/dashboard", { replace: true, state: { user: data.user } });
       } catch (e) {
