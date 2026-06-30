@@ -84,7 +84,7 @@ export default function BuyCreditsDialog({ open, onOpenChange }) {
             return (
               <button
                 key={p.id}
-                data-testid={`buy-pack-${p.id}`}
+                data-testid={`pack-${p.id}`}
                 disabled={!!busy}
                 onClick={() => purchase(p)}
                 className={`text-left p-5 rounded-2xl border transition relative

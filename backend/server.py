@@ -237,24 +237,34 @@ def _build_prompt(req: GenerationRequest) -> str:
     return " ".join(parts)
 
 
-async def _generate_one(prompt: str, fabric_b64: str, idx: int, model_id: str) -> Optional[str]:
-    try:
-        chat = LlmChat(
-            api_key=EMERGENT_LLM_KEY,
-            session_id=f"gen-{uuid.uuid4().hex}-{idx}",
-            system_message="You are a high-end fashion designer AI.",
-        )
-        chat.with_model("gemini", model_id).with_params(modalities=["image", "text"])
-        msg = UserMessage(
-            text=prompt + f" Variation {idx + 1}: explore a different silhouette or styling.",
-            file_contents=[ImageContent(fabric_b64)],
-        )
-        _text, images = await chat.send_message_multimodal_response(msg)
-        if images:
-            return images[0]["data"]
-    except Exception as e:
-        logger.error(f"Generation {idx} failed: {e}")
-    return None
+async def _generate_one(prompt: str, fabric_b64: str, idx: int, model_id: str, sem: asyncio.Semaphore) -> Optional[str]:
+    """Generate one image with concurrency cap + retry on 429."""
+    async with sem:
+        for attempt in range(3):
+            try:
+                chat = LlmChat(
+                    api_key=EMERGENT_LLM_KEY,
+                    session_id=f"gen-{uuid.uuid4().hex}-{idx}",
+                    system_message="You are a high-end fashion designer AI.",
+                )
+                chat.with_model("gemini", model_id).with_params(modalities=["image", "text"])
+                msg = UserMessage(
+                    text=prompt + f" Variation {idx + 1}: explore a different silhouette or styling.",
+                    file_contents=[ImageContent(fabric_b64)],
+                )
+                _text, images = await chat.send_message_multimodal_response(msg)
+                if images:
+                    return images[0]["data"]
+                return None
+            except Exception as e:
+                err = str(e).lower()
+                if "concurrency" in err or "rate" in err or "429" in err:
+                    await asyncio.sleep(1.5 * (attempt + 1))
+                    continue
+                logger.error(f"Generation {idx} failed: {e}")
+                return None
+        logger.error(f"Generation {idx} exhausted retries (concurrency).")
+        return None
 
 
 @api.post("/generate")
@@ -275,15 +285,19 @@ async def generate(req: GenerationRequest, request: Request):
     prompt = _build_prompt(req)
     model_id = "gemini-3.1-flash-image-preview"
 
-    tasks = [_generate_one(prompt, fabric_b64, i, model_id) for i in range(IMAGES_PER_GENERATION)]
+    # Cap concurrency to 2 to avoid Gemini concurrency_request_limit
+    sem = asyncio.Semaphore(2)
+    tasks = [_generate_one(prompt, fabric_b64, i, model_id, sem) for i in range(IMAGES_PER_GENERATION)]
     results = await asyncio.gather(*tasks)
     images = [img for img in results if img]
     if not images:
-        raise HTTPException(status_code=500, detail="Image generation failed")
+        raise HTTPException(status_code=500, detail="Image generation failed. Please try again.")
 
-    # Deduct credits
+    # Charge proportionally: only deduct full credits if at least 3 of 5 images were produced.
+    # Otherwise deduct 1 credit so user is not penalised for our throttling.
+    cost = CREDITS_PER_GENERATION if len(images) >= 3 else 1
     await db.users.update_one(
-        {"user_id": user.user_id}, {"$inc": {"credits": -CREDITS_PER_GENERATION}}
+        {"user_id": user.user_id}, {"$inc": {"credits": -cost}}
     )
 
     gen_id = f"gen_{uuid.uuid4().hex[:12]}"
