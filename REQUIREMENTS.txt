@@ -1,0 +1,261 @@
+================================================================
+StyleCraft AI — Project Setup & Requirements
+================================================================
+
+PROJECT
+-------
+Name        : StyleCraft AI
+Description : Fashion AI app — upload a fabric/material image,
+              choose outfit options (or use your own avatar), and
+              Gemini Nano Banana generates 4 editorial outfit
+              images.
+Built by    : Manalitech (https://manalitech.com)
+
+================================================================
+TECH STACK
+================================================================
+
+Languages
+---------
+- Python 3.11+         (backend)
+- JavaScript (ES2022)  (frontend)
+- JSX                  (React UI)
+
+Backend
+-------
+- Framework      : FastAPI 0.110+
+- ASGI server    : Uvicorn (managed via supervisor in container,
+                   run directly in local dev)
+- ODM driver     : Motor (async MongoDB driver)
+- Validation     : Pydantic v2
+- HTTP client    : httpx
+- AI client      : emergentintegrations (Gemini Nano Banana —
+                   model: gemini-3.1-flash-image-preview)
+- Payments       : razorpay (Python SDK)
+- Auth           : Emergent-managed Google OAuth + custom
+                   session_token cookie / Bearer header
+- Admin          : Custom token-based auth (separate from end-user)
+
+Frontend
+--------
+- Framework      : React 19 + React Router 6
+- Build / dev    : Create React App + CRACO
+- Styling        : Tailwind CSS 3, shadcn/ui components,
+                   Radix UI primitives
+- Icons          : lucide-react
+- Toasts         : sonner
+- HTTP           : axios (withCredentials)
+- Fonts          : Playfair Display (heading), Outfit (body)
+- Package mgr    : YARN (do NOT use npm)
+
+Database
+--------
+- MongoDB 6+ (local or Atlas)
+- Collections:
+    users            (user_id, email, credits, ref_code,
+                      avatar, prefs, ...)
+    user_sessions    (session_token, user_id, expires_at)
+    admin_sessions   (token, expires_at)
+    generations      (gen_id, user_id, images[], options, ...)
+    orders           (order_id, user_id, pack_id, status, ...)
+
+================================================================
+LOCAL SETUP — STEP BY STEP
+================================================================
+
+1) PREREQUISITES
+-----------------
+Install on your machine:
+  - Python 3.11 or newer       (python --version)
+  - Node.js 20 LTS             (node --version)
+  - Yarn 1.22+                 (npm install -g yarn)
+  - MongoDB 6+ running locally (or use MongoDB Atlas connection
+    string)
+  - Git
+
+macOS quick install:
+  brew install python@3.11 node yarn mongodb-community
+  brew services start mongodb-community
+
+Ubuntu quick install:
+  sudo apt update
+  sudo apt install -y python3.11 python3-pip nodejs mongodb
+  sudo npm install -g yarn
+  sudo systemctl start mongod
+
+Windows: install Python, Node, Yarn, and MongoDB Community Server
+from their official sites.
+
+
+2) CLONE / COPY THE PROJECT
+---------------------------
+Place the project at any folder, e.g.  ~/stylecraft
+
+Folder layout:
+  stylecraft/
+    backend/
+      server.py
+      requirements.txt
+      .env
+    frontend/
+      package.json
+      src/...
+      .env
+
+
+3) BACKEND SETUP
+-----------------
+cd backend
+
+# (a) create virtualenv
+python3 -m venv .venv
+source .venv/bin/activate            # Windows: .venv\Scripts\activate
+
+# (b) install python deps
+pip install -r requirements.txt
+
+# (c) configure environment — create backend/.env
+cat > .env <<'EOF'
+MONGO_URL=mongodb://localhost:27017
+DB_NAME=stylecraft
+CORS_ORIGINS=http://localhost:3000
+
+# Required: Emergent universal LLM key (Gemini, OpenAI, Claude)
+# Get yours from Emergent dashboard → Profile → Universal Key
+EMERGENT_LLM_KEY=sk-emergent-XXXXXXXXXXXXXXXXXX
+
+# Razorpay test keys (Dashboard → Settings → API Keys)
+RAZORPAY_KEY_ID=rzp_test_xxxxxxxxxxxxxx
+RAZORPAY_KEY_SECRET=xxxxxxxxxxxxxxxxxxxxxxxx
+
+# Master Admin credentials (you can change these freely)
+ADMIN_EMAIL=admin@stylecraft.ai
+ADMIN_PASSWORD=StyleCraft@2026
+EOF
+
+# (d) run dev server
+uvicorn server:app --host 0.0.0.0 --port 8001 --reload
+
+# API root: http://localhost:8001/api/
+
+
+4) FRONTEND SETUP
+------------------
+cd ../frontend
+
+# (a) install JS deps  — USE YARN, NOT NPM
+yarn install
+
+# (b) configure environment — create frontend/.env
+cat > .env <<'EOF'
+REACT_APP_BACKEND_URL=http://localhost:8001
+WDS_SOCKET_PORT=443
+EOF
+
+# (c) run dev server
+yarn start
+
+# UI: http://localhost:3000
+
+
+5) FIRST LOGIN
+---------------
+Open http://localhost:3000 → "Continue with Google".
+Google OAuth is handled by Emergent — no additional setup needed.
+NOTE: Emergent OAuth callback expects a publicly reachable
+redirect URL. For purely-local testing without Emergent OAuth,
+seed a user directly in MongoDB:
+
+  use stylecraft
+  db.users.insertOne({
+    user_id: "user_local",
+    email: "you@example.com",
+    name: "You",
+    credits: 100,
+    ref_code: "SCLOCAL",
+    created_at: new Date().toISOString()
+  })
+  db.user_sessions.insertOne({
+    user_id: "user_local",
+    session_token: "local-dev-token",
+    expires_at: new Date(Date.now()+7*86400000).toISOString()
+  })
+
+Then set cookie `session_token=local-dev-token` in the browser
+(via DevTools → Application → Cookies).
+
+================================================================
+ADMIN PANEL
+================================================================
+
+Live URL : https://style-craft-ai-2.preview.emergentagent.com/admin
+Local URL: http://localhost:3000/admin
+
+Login    : admin@stylecraft.ai
+Password : StyleCraft@2026
+
+(Change in backend/.env — `ADMIN_EMAIL` / `ADMIN_PASSWORD`,
+then restart backend.)
+
+What you can do:
+  • View all users, credits, referral codes, signup date
+  • Add / remove 10 credits per user with one click
+  • View all Razorpay orders (status, amount, user, time)
+
+================================================================
+CREDIT ECONOMY
+================================================================
+
+  Free signup credits           : 20
+  Per generation (base)         : 2  → returns up to 4 images
+  +Avatar add-on                : +5 → total 7 / generation
+  Referral bonus (to referrer)  : +10 on each new signup
+  Credit packs (Razorpay)
+    Starter  100 credits        : ₹300
+    Creator  250 credits        : ₹790  (best value)
+    Studio   500 credits        : ₹1200
+
+================================================================
+TROUBLESHOOTING
+================================================================
+
+• "razorpay Authentication failed"
+    → Double-check RAZORPAY_KEY_SECRET (must be 24 chars).
+      Test by:
+        curl -u "<key>:<secret>" -X POST \
+          https://api.razorpay.com/v1/orders \
+          -H "Content-Type: application/json" \
+          -d '{"amount":30000,"currency":"INR","receipt":"x"}'
+
+• Gemini "concurrency_request_limit"
+    → Backend already caps to 2 concurrent calls + retries.
+      If still hit, lower IMAGES_PER_GENERATION in server.py.
+
+• "EMERGENT_LLM_KEY not set"
+    → Get key from Emergent dashboard, paste into backend/.env,
+      restart backend.
+
+• MongoDB connection refused
+    → Verify `mongod` is running: `sudo systemctl status mongod`
+      or `brew services list`.
+
+• Frontend cannot reach backend
+    → Confirm REACT_APP_BACKEND_URL matches your backend host.
+      Restart `yarn start` after changing .env.
+
+================================================================
+USEFUL FILES
+================================================================
+
+backend/server.py                    — all API routes
+frontend/src/App.js                  — React routes
+frontend/src/pages/Dashboard.jsx     — main studio
+frontend/src/pages/Admin.jsx         — admin panel
+frontend/src/pages/Profile.jsx       — profile + avatar editor
+frontend/src/components/             — reusable UI components
+/app/memory/PRD.md                   — product requirements
+/app/memory/test_credentials.md      — admin & test credentials
+
+================================================================
+END
+================================================================
