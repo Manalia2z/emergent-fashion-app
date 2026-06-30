@@ -74,6 +74,8 @@ class GenerationRequest(BaseModel):
     style: Optional[str] = None
     sleeves: Optional[str] = None
     neck: Optional[str] = None
+    categories: Optional[List[str]] = None
+    filters: Optional[dict] = None
     extra_notes: Optional[str] = None
     surprise: bool = False
     model: str = "gemini-3.1-flash-image-preview"  # or "gpt-image-1" (gpt path skipped here)
@@ -223,10 +225,16 @@ def _build_prompt(req: GenerationRequest) -> str:
         parts.append(f"Target wearer: {req.gender}.")
     if req.style:
         parts.append(f"Style category: {req.style}.")
+    if req.categories:
+        parts.append(f"Garment type(s): {', '.join(req.categories)}.")
     if req.sleeves:
         parts.append(f"Sleeves: {req.sleeves}.")
     if req.neck:
         parts.append(f"Neckline: {req.neck}.")
+    if req.filters:
+        flat = [f"{k.replace('_', ' ')}: {v}" for k, v in req.filters.items() if v]
+        if flat:
+            parts.append("Style filters — " + "; ".join(flat) + ".")
     if req.extra_notes:
         parts.append(f"Additional notes: {req.extra_notes}.")
     parts.append(
@@ -310,6 +318,8 @@ async def generate(req: GenerationRequest, request: Request):
             "style": req.style,
             "sleeves": req.sleeves,
             "neck": req.neck,
+            "categories": req.categories or [],
+            "filters": req.filters or {},
             "surprise": req.surprise,
         },
         "fabric_thumb": fabric_b64[:0],  # don't store full fabric to save space

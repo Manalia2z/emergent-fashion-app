@@ -4,6 +4,8 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import Header from "@/components/Header";
 import OptionChips from "@/components/OptionChips";
+import CategoryPicker from "@/components/CategoryPicker";
+import FilterPicker from "@/components/FilterPicker";
 import BuyCreditsDialog from "@/components/BuyCreditsDialog";
 import { api } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
@@ -26,17 +28,21 @@ export default function Dashboard() {
   const fileRef = useRef(null);
   const [fabricUrl, setFabricUrl] = useState(null);
   const [fabricB64, setFabricB64] = useState(null);
+  const [dragging, setDragging] = useState(false);
+
   const [gender, setGender] = useState(null);
   const [style, setStyle] = useState(null);
   const [sleeves, setSleeves] = useState(null);
   const [neck, setNeck] = useState(null);
+  const [categories, setCategories] = useState([]); // multi-select
+  const [filters, setFilters] = useState({}); // {Fit:..., Occasion:..., etc}
   const [notes, setNotes] = useState("");
+
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState(null);
   const [showBuy, setShowBuy] = useState(false);
 
-  const onPick = async (e) => {
-    const f = e.target.files?.[0];
+  const handleFile = async (f) => {
     if (!f) return;
     if (!f.type.startsWith("image/")) {
       toast.error("Please upload an image file");
@@ -52,10 +58,25 @@ export default function Dashboard() {
     setResults(null);
   };
 
+  const onPick = (e) => handleFile(e.target.files?.[0]);
+
+  const onDrop = (e) => {
+    e.preventDefault();
+    setDragging(false);
+    const f = e.dataTransfer?.files?.[0];
+    handleFile(f);
+  };
+
   const clearFabric = () => {
     setFabricUrl(null);
     setFabricB64(null);
     if (fileRef.current) fileRef.current.value = "";
+  };
+
+  // when gender changes, drop categories that no longer belong (keep simple: clear)
+  const onGenderChange = (g) => {
+    setGender(g);
+    setCategories([]);
   };
 
   const generate = async (surprise = false) => {
@@ -77,6 +98,8 @@ export default function Dashboard() {
         style,
         sleeves,
         neck,
+        categories,
+        filters,
         extra_notes: notes || null,
         surprise,
       });
@@ -114,7 +137,11 @@ export default function Dashboard() {
               type="button"
               data-testid="upload-fabric-zone"
               onClick={() => fileRef.current?.click()}
-              className="w-full aspect-[4/3] border-2 border-dashed border-neutral-300 hover:border-ink transition rounded-2xl flex flex-col items-center justify-center bg-white relative overflow-hidden group"
+              onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={onDrop}
+              className={`w-full aspect-[4/3] border-2 border-dashed rounded-2xl flex flex-col items-center justify-center bg-white relative overflow-hidden group transition
+                ${dragging ? "border-ink bg-neutral-50 scale-[1.01]" : "border-neutral-300 hover:border-ink"}`}
             >
               {fabricUrl ? (
                 <>
@@ -133,28 +160,47 @@ export default function Dashboard() {
                 </>
               ) : (
                 <>
-                  <UploadCloud className="h-9 w-9 text-neutral-400 group-hover:text-ink transition" />
-                  <div className="mt-3 font-medium">Drop a fabric photo</div>
-                  <div className="text-xs text-neutral-500 mt-1">PNG, JPG · up to 8MB</div>
+                  <UploadCloud className={`h-9 w-9 transition ${dragging ? "text-ink" : "text-neutral-400 group-hover:text-ink"}`} />
+                  <div className="mt-3 font-medium">
+                    {dragging ? "Drop it here" : "Drop a fabric photo"}
+                  </div>
+                  <div className="text-xs text-neutral-500 mt-1">Click or drag · PNG, JPG · up to 8MB</div>
                 </>
               )}
             </button>
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/*"
-              hidden
-              onChange={onPick}
-              data-testid="fabric-file-input"
-            />
+            <input ref={fileRef} type="file" accept="image/*" hidden onChange={onPick} data-testid="fabric-file-input" />
           </div>
 
           <div className="space-y-6">
             <div className="text-xs tracking-[0.2em] uppercase text-neutral-500">Step 02 · Tailor it</div>
-            <OptionChips label="Wearer" options={GENDERS} value={gender} onChange={setGender} testIdPrefix="gender" />
+            <OptionChips label="Wearer" options={GENDERS} value={gender} onChange={onGenderChange} testIdPrefix="gender" />
             <OptionChips label="Style" options={STYLES} value={style} onChange={setStyle} testIdPrefix="style" />
+
+            <div>
+              <div className="text-[11px] tracking-[0.2em] uppercase text-neutral-500 font-medium mb-2 flex items-center justify-between">
+                <span>Categories <span className="ml-2 normal-case tracking-normal text-neutral-400">(multi-select)</span></span>
+                {categories.length > 0 && (
+                  <button
+                    data-testid="clear-categories-btn"
+                    onClick={() => setCategories([])}
+                    className="text-[10px] tracking-normal normal-case underline text-neutral-500 hover:text-ink"
+                  >
+                    clear ({categories.length})
+                  </button>
+                )}
+              </div>
+              <CategoryPicker gender={gender} selected={categories} onChange={setCategories} />
+            </div>
+
             <OptionChips label="Sleeves" options={SLEEVES} value={sleeves} onChange={setSleeves} testIdPrefix="sleeves" />
             <OptionChips label="Neckline" options={NECKS} value={neck} onChange={setNeck} testIdPrefix="neck" />
+
+            <div>
+              <div className="text-[11px] tracking-[0.2em] uppercase text-neutral-500 font-medium mb-3">
+                Filters
+              </div>
+              <FilterPicker filters={filters} onChange={setFilters} />
+            </div>
 
             <div>
               <div className="text-[11px] tracking-[0.2em] uppercase text-neutral-500 font-medium mb-2">
