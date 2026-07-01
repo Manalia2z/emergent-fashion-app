@@ -317,6 +317,11 @@ def _build_prompt(req: GenerationRequest) -> str:
     return " ".join(parts)
 
 
+class _ProviderBalanceError(Exception):
+    """Raised when the AI image provider account has zero balance."""
+    pass
+
+
 async def _download_url_to_b64(url: str) -> Optional[str]:
     """Fetch a fal.ai returned image URL and return base64 (no data: prefix)."""
     try:
@@ -366,7 +371,8 @@ async def _generate_one_fal(prompt: str, fabric_b64_list: List[str], idx: int) -
             lower = msg.lower()
             if "exhausted" in lower or "balance" in lower or "billing" in lower or "locked" in lower:
                 logger.error(f"fal.ai account issue (gen {idx}): {msg[:200]}")
-                return None  # no point retrying
+                # Signal balance issue to caller so we return a clear message to the user.
+                raise _ProviderBalanceError("fal.ai balance is exhausted. Please top up at https://fal.ai/dashboard/billing.")
             if "429" in msg or "rate" in lower or "timeout" in lower:
                 await asyncio.sleep(1.5 * (attempt + 1))
                 continue
@@ -487,14 +493,33 @@ async def generate(req: GenerationRequest, request: Request):
     # Cap concurrency to 2 to avoid Gemini concurrency_request_limit
     sem = asyncio.Semaphore(2)
     tasks = [_generate_one(prompt, image_inputs, i, model_id, sem) for i in range(IMAGES_PER_GENERATION)]
-    results = await asyncio.gather(*tasks)
-    images = [img for img in results if img]
+    try:
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+    except Exception as e:
+        logger.error(f"generation gather crashed: {e}")
+        results = []
+
+    # Detect provider-balance errors quickly (any task raised one)
+    balance_error: Optional[str] = None
+    good: List[str] = []
+    for r in results:
+        if isinstance(r, _ProviderBalanceError):
+            balance_error = str(r)
+        elif isinstance(r, Exception):
+            logger.error(f"gen task exception: {r}")
+        elif r:
+            good.append(r)
+    images = good
+
     if not images:
+        # Use 400 (not 5xx) so Cloudflare/ingress don't hijack the response with their own HTML error page.
         if IMAGE_PROVIDER == "gemini" and not gemini_client:
-            raise HTTPException(status_code=503, detail="Image generation is not configured. GEMINI_API_KEY is missing on the server.")
+            raise HTTPException(status_code=400, detail="Image generation is not configured. GEMINI_API_KEY is missing on the server.")
         if IMAGE_PROVIDER == "fal" and not FAL_KEY:
-            raise HTTPException(status_code=503, detail="Image generation is not configured. FAL_KEY is missing on the server.")
-        raise HTTPException(status_code=502, detail="Image generation failed — the AI provider is temporarily unavailable, rate-limited, or out of credits. Please try again shortly or top up your provider balance.")
+            raise HTTPException(status_code=400, detail="Image generation is not configured. FAL_KEY is missing on the server.")
+        if balance_error:
+            raise HTTPException(status_code=400, detail=balance_error)
+        raise HTTPException(status_code=400, detail="Image generation failed — the AI provider is temporarily unavailable or rate-limited. Please try again in a minute.")
 
     # Charge proportionally: only deduct full credits if at least half the images were produced.
     base_cost = CREDITS_PER_GENERATION if len(images) >= (IMAGES_PER_GENERATION // 2 + 1) else 1

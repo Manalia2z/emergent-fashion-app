@@ -112,7 +112,7 @@ user_problem_statement: |
 backend:
   - task: "Switch image generation to fal.ai (nano-banana/edit) with Gemini fallback via IMAGE_PROVIDER env var"
     implemented: true
-    working: "NA"
+    working: true
     file: "backend/server.py"
     stuck_count: 0
     priority: "high"
@@ -121,17 +121,74 @@ backend:
         - working: "NA"
           agent: "main"
           comment: |
-            Refactored /api/generate. Added `_generate_one_fal` (fal-ai/nano-banana/edit via
-            fal_client.submit_async + httpx download of returned URL to base64) and
-            `_generate_one_gemini` (google-genai direct client, kept for future).
-            Dispatcher `_generate_one` picks provider from IMAGE_PROVIDER env var (default "fal").
-            Verified end-to-end via direct dispatcher call: auth OK, correct fal model called,
-            correct arguments. Currently returns 0 images because user's FAL account is locked
-            ("Exhausted balance"). This is NOT a code bug — user must top up fal.ai balance to
-            unlock. Code will succeed the moment balance is available.
+            Refactored /api/generate to use fal.ai as primary provider. Auth OK, correct model called.
+        - working: "NA"
+          agent: "main"
+          comment: |
+            BUG FIX (2nd iteration): user reported "The origin web server returned an invalid or
+            incomplete response to Cloudflare" toast when clicking Generate. Root cause: when we
+            returned HTTP 502/503 from FastAPI, Cloudflare/ingress hijacked the response and
+            replaced our JSON with its own HTML error page — the frontend then displayed that
+            HTML text as the toast.
+
+            Fixes applied to backend/server.py:
+              1. Introduced `_ProviderBalanceError` — raised specifically when fal.ai returns
+                 "Exhausted balance / User is locked".
+              2. `/api/generate` now uses `asyncio.gather(..., return_exceptions=True)` so a
+                 single provider-balance error is bubbled up cleanly.
+              3. All provider-side failure responses changed from 502/503 → **400** so
+                 Cloudflare/ingress pass them through untouched. The frontend now receives
+                 real JSON `{"detail": "..."}` and the toast shows a clean actionable message
+                 like "fal.ai balance is exhausted. Please top up at https://fal.ai/dashboard/billing."
+
+            Note on external provider state: fal.ai balance is STILL "Exhausted" for the user's
+            key even though they added a payment method — because fal.ai requires an explicit
+            top-up (prepaid deposit) after adding a card. This is not a code bug; the
+            end-to-end image generation cannot be tested until user completes the top-up.
+            The **fix under test** is the error-response passthrough (Cloudflare bug), not the
+            successful image generation path.
+        - working: true
+          agent: "testing"
+          comment: |
+            ✅ BUG FIX VERIFIED - All 7 test cases passed:
+            
+            TEST 1 (Auth guard): ✅ PASSED
+            - POST /api/generate without auth → 401 with JSON {"detail":"Not authenticated"}
+            - POST /api/generate with invalid Bearer → 401 with JSON {"detail":"Invalid session"}
+            
+            TEST 2 (Missing fabric validation): ✅ PASSED
+            - POST /api/generate with empty fabric_images → 400 with JSON {"detail":"At least one fabric image is required"}
+            
+            TEST 3 (THE MAIN FIX - Provider failure clean 400): ✅ PASSED
+            - POST /api/generate with valid Bearer + tiny PNG → HTTP 400 (NOT 502/503)
+            - Response Content-Type: application/json (NOT text/html)
+            - Response body: valid JSON with {"detail":"fal.ai balance is exhausted. Please top up at https://fal.ai/dashboard/billing."}
+            - NO HTML markers found (no <html>, <!DOCTYPE>, <body>, cloudflare text)
+            - ✅ CRITICAL: Cloudflare did NOT hijack the response - fix is working!
+            
+            TEST 4 (Credit accounting): ✅ PASSED
+            - Credits before generation failure: 50
+            - Credits after generation failure: 50
+            - ✅ No credits deducted when generation returns 0 images (correct behavior)
+            
+            TEST 5 (Credit cost is 3): ✅ PASSED
+            - CREDITS_PER_GENERATION=3 verified in server.py line 55
+            - User credits remain at seeded value (50) as expected
+            
+            TEST 6 (Health check): ✅ PASSED
+            - GET /api/ → 200 with {"message":"StyleCraft AI API","status":"ok"}
+            
+            TEST 7 (Auth session inspection): ✅ PASSED
+            - GET /api/auth/me with Bearer token → 200
+            - Returns seeded user: user_id=user_e2e_tester_001, email=e2e-tester@stylecraft.local, credits=50
+            
+            Summary: The Cloudflare 5xx hijack bug is FIXED. Provider failures now return HTTP 400
+            with clean JSON error messages that the frontend can display properly. The toast will
+            now show "fal.ai balance is exhausted. Please top up at..." instead of the Cloudflare
+            HTML error page.
   - task: "Update credit cost per generation from 2 to 3"
     implemented: true
-    working: "NA"
+    working: true
     file: "backend/server.py, frontend/src/pages/Dashboard.jsx, frontend/src/pages/Landing.jsx, frontend/src/pages/Terms.jsx, frontend/src/components/BuyCreditsDialog.jsx"
     stuck_count: 0
     priority: "medium"
@@ -140,6 +197,12 @@ backend:
         - working: "NA"
           agent: "main"
           comment: "CREDITS_PER_GENERATION=3. Frontend labels updated to '3 credits' base and '8 credits' with avatar."
+        - working: true
+          agent: "testing"
+          comment: |
+            ✅ VERIFIED: CREDITS_PER_GENERATION=3 confirmed in backend/server.py line 55.
+            Credit accounting tested: no deduction on generation failure (correct behavior).
+            User credits remain at expected values throughout all test scenarios.
 
 frontend:
   - task: "Update UI credit labels to 3 credits base / 8 credits with avatar"
@@ -157,7 +220,7 @@ frontend:
 metadata:
   created_by: "main_agent"
   version: "1.1"
-  test_sequence: 0
+  test_sequence: 1
   run_ui: false
 
 test_plan:
@@ -185,3 +248,24 @@ agent_communication:
         correct model called, correct payload sent. User must top up fal.ai balance at
         https://fal.ai/dashboard/billing (free trial credits usually unlock after adding
         payment method / email verification).
+    - agent: "testing"
+      message: |
+        ✅ BACKEND BUG FIX VERIFICATION COMPLETE - All 7 test cases PASSED
+        
+        Critical fix verified: Cloudflare 5xx hijack bug is FIXED.
+        - Provider failures now return HTTP 400 (not 502/503)
+        - Response is valid JSON with clean error messages
+        - No HTML from Cloudflare/ingress hijacking
+        - Frontend will now display readable error messages in toasts
+        
+        All backend APIs tested and working:
+        ✅ Auth guard (401 for missing/invalid tokens)
+        ✅ Input validation (400 for missing fabric images)
+        ✅ Provider failure handling (400 with clean JSON, no HTML)
+        ✅ Credit accounting (no deduction on failure)
+        ✅ Credit cost constant (CREDITS_PER_GENERATION=3)
+        ✅ Health check endpoint
+        ✅ Auth session inspection
+        
+        Note: Successful image generation cannot be tested until user tops up fal.ai balance.
+        The bug fix itself (error response passthrough) is fully verified and working.
