@@ -20,7 +20,8 @@ Build a Fashion AI app where users upload a fabric / material / print / design p
 ## Architecture
 - **Backend**: FastAPI (`/app/backend/server.py`) + Motor (MongoDB) + `emergentintegrations` for Gemini + `razorpay` SDK + Emergent OAuth session exchange
 - **Frontend**: React 19 + React Router + Tailwind + shadcn UI + sonner toast
-- **AI**: Gemini Nano Banana (`gemini-3.1-flash-image-preview`) called with asyncio.Semaphore(2) + retry on 429
+- **AI**: Primary provider **fal.ai** `fal-ai/nano-banana/edit` (Google Nano Banana on fal infra) via `fal_client.submit_async`, asyncio.Semaphore(2). Alternative provider (kept for future): Google Gemini direct via `google-genai` SDK. Switch via `IMAGE_PROVIDER=fal|gemini` env var.
+- **Credits**: 3 per generation, 4 images per call; +5 credits when "use my avatar" is on (= 8 total).
 - **Auth**: cookie `session_token` (httpOnly, secure, samesite=None) + Bearer header fallback
 
 ## What's implemented (2026-02 — initial release)
@@ -43,3 +44,8 @@ Build a Fashion AI app where users upload a fabric / material / print / design p
 
 ## Test credentials
 See `/app/memory/test_credentials.md`. Auth is Google OAuth via Emergent — no app-managed passwords.
+
+## Env vars (image generation)
+- `FAL_KEY` — fal.ai key (primary provider). Sign up + top up at https://fal.ai/dashboard/billing.
+- `GEMINI_API_KEY` — Google Gemini API key (alternative; requires **billing enabled** on the linked Google Cloud project — free tier is 0 for image models).
+- `IMAGE_PROVIDER=fal` (default) or `gemini` to switch provider without code changes.

@@ -187,7 +187,7 @@ export default function Dashboard() {
               <div className="text-left">
                 <div className="text-sm font-medium">Use my avatar <span className={`ml-1 text-[10px] px-1.5 py-0.5 rounded-full ${useAvatar ? "bg-gold text-ink" : "bg-gold/15 text-gold-text"}`}>+5 credits</span></div>
                 <div className={`text-[11px] ${useAvatar ? "text-neutral-300" : "text-neutral-500"}`}>
-                  {hasAvatar ? "Render outfits on you · total 7 credits" : "Add face photos in Profile first"}
+                  {hasAvatar ? "Render outfits on you · total 8 credits" : "Add face photos in Profile first"}
                 </div>
               </div>
             </div>
@@ -215,7 +215,7 @@ export default function Dashboard() {
             ) : (
               <>
                 <Sparkles className="h-5 w-5 text-gold" /> Surprise me
-                <span className="text-xs not-italic font-body opacity-70 ml-2">· {useAvatar ? 7 : 2} credits</span>
+                <span className="text-xs not-italic font-body opacity-70 ml-2">· {useAvatar ? 8 : 3} credits</span>
               </>
             )}
             {busy && (

@@ -26,6 +26,7 @@ import razorpay
 from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
 from google import genai as google_genai
 from google.genai import types as genai_types
+import fal_client
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
@@ -35,6 +36,10 @@ MONGO_URL = os.environ["MONGO_URL"]
 DB_NAME = os.environ["DB_NAME"]
 EMERGENT_LLM_KEY = os.environ["EMERGENT_LLM_KEY"]
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+FAL_KEY = os.environ.get("FAL_KEY", "").strip()
+IMAGE_PROVIDER = os.environ.get("IMAGE_PROVIDER", "fal").strip().lower()  # "fal" | "gemini"
+if FAL_KEY:
+    os.environ["FAL_KEY"] = FAL_KEY  # fal_client reads from env
 RAZORPAY_KEY_ID = os.environ["RAZORPAY_KEY_ID"]
 RAZORPAY_KEY_SECRET = os.environ["RAZORPAY_KEY_SECRET"]
 ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "admin@stylecraft.ai")
@@ -47,7 +52,7 @@ CREDIT_PACKS = {
     "pack_250": {"credits": 250, "price_inr": 790, "label": "Creator"},
     "pack_500": {"credits": 500, "price_inr": 1200, "label": "Studio"},
 }
-CREDITS_PER_GENERATION = 2
+CREDITS_PER_GENERATION = 3
 AVATAR_EXTRA_COST = 5
 FREE_SIGNUP_CREDITS = 20
 REFERRAL_BONUS = 10
@@ -312,13 +317,69 @@ def _build_prompt(req: GenerationRequest) -> str:
     return " ".join(parts)
 
 
-async def _generate_one(prompt: str, fabric_b64_list: List[str], idx: int, model_id: str, sem: asyncio.Semaphore) -> Optional[str]:
-    """Generate one image using Google Gemini image models (Nano Banana), with concurrency cap + retry on 429."""
-    if not gemini_client:
-        logger.error("Gemini image generation unavailable: GEMINI_API_KEY not configured.")
+async def _download_url_to_b64(url: str) -> Optional[str]:
+    """Fetch a fal.ai returned image URL and return base64 (no data: prefix)."""
+    try:
+        async with httpx.AsyncClient(timeout=45.0) as hc:
+            r = await hc.get(url)
+            if r.status_code == 200:
+                return base64.b64encode(r.content).decode("utf-8")
+    except Exception as e:
+        logger.warning(f"Failed to download fal image: {e}")
+    return None
+
+
+async def _generate_one_fal(prompt: str, fabric_b64_list: List[str], idx: int) -> Optional[str]:
+    """Generate one image using fal.ai nano-banana/edit (Google Gemini Nano Banana on fal infra)."""
+    if not FAL_KEY:
+        logger.error("FAL_KEY not configured.")
         return None
 
-    # Decode reference images once
+    image_urls = []
+    for b in fabric_b64_list:
+        raw = b.split(",", 1)[1] if b.startswith("data:") else b
+        image_urls.append(f"data:image/png;base64,{raw}")
+
+    variation_prompt = prompt + f" Variation {idx + 1}: explore a different silhouette or styling."
+    for attempt in range(3):
+        try:
+            handler = await fal_client.submit_async(
+                "fal-ai/nano-banana/edit",
+                arguments={
+                    "prompt": variation_prompt,
+                    "image_urls": image_urls,
+                    "num_images": 1,
+                    "output_format": "png",
+                },
+            )
+            result = await handler.get()
+            imgs = (result or {}).get("images") or []
+            if not imgs:
+                logger.warning(f"fal.ai returned no images for gen {idx}")
+                return None
+            url = imgs[0].get("url")
+            if not url:
+                return None
+            return await _download_url_to_b64(url)
+        except Exception as e:
+            msg = str(e)
+            lower = msg.lower()
+            if "exhausted" in lower or "balance" in lower or "billing" in lower or "locked" in lower:
+                logger.error(f"fal.ai account issue (gen {idx}): {msg[:200]}")
+                return None  # no point retrying
+            if "429" in msg or "rate" in lower or "timeout" in lower:
+                await asyncio.sleep(1.5 * (attempt + 1))
+                continue
+            logger.error(f"fal.ai generation {idx} failed: {msg[:250]}")
+            return None
+    return None
+
+
+async def _generate_one_gemini(prompt: str, fabric_b64_list: List[str], idx: int, model_id: str) -> Optional[str]:
+    """Generate one image using Google Gemini image models directly (kept as alternative path for future use with billing-enabled GEMINI_API_KEY)."""
+    if not gemini_client:
+        logger.error("GEMINI_API_KEY not configured.")
+        return None
     parts: List = [prompt + f" Variation {idx + 1}: explore a different silhouette or styling."]
     for b in fabric_b64_list:
         try:
@@ -338,25 +399,29 @@ async def _generate_one(prompt: str, fabric_b64_list: List[str], idx: int, model
                 if isinstance(data, bytes):
                     return base64.b64encode(data).decode("utf-8")
                 if isinstance(data, str):
-                    # SDK sometimes returns already-b64 string
                     return data
         return None
 
+    for attempt in range(3):
+        try:
+            return await asyncio.to_thread(_blocking_call)
+        except Exception as e:
+            err = str(e).lower()
+            if "429" in err or "resource_exhausted" in err or "rate" in err or "quota" in err:
+                logger.warning(f"Gemini gen {idx} attempt {attempt + 1} throttled")
+                await asyncio.sleep(1.5 * (attempt + 1))
+                continue
+            logger.error(f"Gemini gen {idx} failed: {str(e)[:250]}")
+            return None
+    return None
+
+
+async def _generate_one(prompt: str, fabric_b64_list: List[str], idx: int, model_id: str, sem: asyncio.Semaphore) -> Optional[str]:
+    """Dispatcher: uses IMAGE_PROVIDER env var (fal | gemini)."""
     async with sem:
-        for attempt in range(3):
-            try:
-                b64 = await asyncio.to_thread(_blocking_call)
-                return b64
-            except Exception as e:
-                err = str(e).lower()
-                if "429" in err or "resource_exhausted" in err or "rate" in err or "quota" in err:
-                    logger.warning(f"Generation {idx} attempt {attempt + 1} throttled: {str(e)[:180]}")
-                    await asyncio.sleep(1.5 * (attempt + 1))
-                    continue
-                logger.error(f"Generation {idx} failed: {str(e)[:300]}")
-                return None
-        logger.error(f"Generation {idx} exhausted retries (rate/quota).")
-        return None
+        if IMAGE_PROVIDER == "gemini":
+            return await _generate_one_gemini(prompt, fabric_b64_list, idx, model_id)
+        return await _generate_one_fal(prompt, fabric_b64_list, idx)
 
 
 @api.post("/generate")
@@ -425,9 +490,11 @@ async def generate(req: GenerationRequest, request: Request):
     results = await asyncio.gather(*tasks)
     images = [img for img in results if img]
     if not images:
-        if not gemini_client:
+        if IMAGE_PROVIDER == "gemini" and not gemini_client:
             raise HTTPException(status_code=503, detail="Image generation is not configured. GEMINI_API_KEY is missing on the server.")
-        raise HTTPException(status_code=502, detail="Image generation failed — Gemini quota may be exhausted or the service is temporarily unavailable. Please try again shortly or enable billing on your Google Cloud project.")
+        if IMAGE_PROVIDER == "fal" and not FAL_KEY:
+            raise HTTPException(status_code=503, detail="Image generation is not configured. FAL_KEY is missing on the server.")
+        raise HTTPException(status_code=502, detail="Image generation failed — the AI provider is temporarily unavailable, rate-limited, or out of credits. Please try again shortly or top up your provider balance.")
 
     # Charge proportionally: only deduct full credits if at least half the images were produced.
     base_cost = CREDITS_PER_GENERATION if len(images) >= (IMAGES_PER_GENERATION // 2 + 1) else 1

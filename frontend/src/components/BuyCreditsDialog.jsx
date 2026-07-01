@@ -73,7 +73,7 @@ export default function BuyCreditsDialog({ open, onOpenChange }) {
         <DialogHeader>
           <DialogTitle className="font-heading text-3xl">Top up your credits</DialogTitle>
           <DialogDescription>
-            Each generation costs 2 credits and produces 5 looks. You currently have{" "}
+            Each generation costs 3 credits and produces 4 looks. You currently have{" "}
             <span className="font-semibold text-ink">{user?.credits ?? 0}</span>.
           </DialogDescription>
         </DialogHeader>

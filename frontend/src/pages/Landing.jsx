@@ -148,7 +148,7 @@ export default function Landing() {
         <div className="rounded-3xl border border-neutral-200 bg-gradient-to-br from-white to-neutral-50 p-10 md:p-16 text-center">
           <h2 className="font-heading text-3xl sm:text-4xl mb-3">Pay only for what you create</h2>
           <p className="text-neutral-600 mb-8 max-w-xl mx-auto">
-            Each generation costs 2 credits and produces 5 looks. Start free, top up when inspired.
+            Each generation costs 3 credits and produces 4 looks. Start free, top up when inspired.
           </p>
           <div className="grid sm:grid-cols-3 gap-4 max-w-3xl mx-auto">
             {[
