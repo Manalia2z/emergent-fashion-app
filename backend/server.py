@@ -24,6 +24,8 @@ import httpx
 import razorpay
 
 from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
+from google import genai as google_genai
+from google.genai import types as genai_types
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
@@ -32,6 +34,7 @@ load_dotenv(ROOT_DIR / ".env")
 MONGO_URL = os.environ["MONGO_URL"]
 DB_NAME = os.environ["DB_NAME"]
 EMERGENT_LLM_KEY = os.environ["EMERGENT_LLM_KEY"]
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 RAZORPAY_KEY_ID = os.environ["RAZORPAY_KEY_ID"]
 RAZORPAY_KEY_SECRET = os.environ["RAZORPAY_KEY_SECRET"]
 ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "admin@stylecraft.ai")
@@ -54,6 +57,9 @@ IMAGES_PER_GENERATION = 4
 client = AsyncIOMotorClient(MONGO_URL)
 db = client[DB_NAME]
 razor_client = razorpay.Client(auth=(RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET))
+
+# Direct Google Gemini client for image generation (Nano Banana)
+gemini_client = google_genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 app = FastAPI(title="StyleCraft AI")
 api = APIRouter(prefix="/api")
@@ -307,32 +313,49 @@ def _build_prompt(req: GenerationRequest) -> str:
 
 
 async def _generate_one(prompt: str, fabric_b64_list: List[str], idx: int, model_id: str, sem: asyncio.Semaphore) -> Optional[str]:
-    """Generate one image with concurrency cap + retry on 429."""
+    """Generate one image using Google Gemini image models (Nano Banana), with concurrency cap + retry on 429."""
+    if not gemini_client:
+        logger.error("Gemini image generation unavailable: GEMINI_API_KEY not configured.")
+        return None
+
+    # Decode reference images once
+    parts: List = [prompt + f" Variation {idx + 1}: explore a different silhouette or styling."]
+    for b in fabric_b64_list:
+        try:
+            raw = b.split(",", 1)[1] if b.startswith("data:") else b
+            parts.append(genai_types.Part.from_bytes(data=base64.b64decode(raw), mime_type="image/png"))
+        except Exception as e:
+            logger.warning(f"Skipping malformed reference image: {e}")
+
+    def _blocking_call() -> Optional[str]:
+        resp = gemini_client.models.generate_content(model=model_id, contents=parts)
+        if not resp.candidates:
+            return None
+        for p in resp.candidates[0].content.parts or []:
+            inline = getattr(p, "inline_data", None)
+            if inline and getattr(inline, "data", None):
+                data = inline.data
+                if isinstance(data, bytes):
+                    return base64.b64encode(data).decode("utf-8")
+                if isinstance(data, str):
+                    # SDK sometimes returns already-b64 string
+                    return data
+        return None
+
     async with sem:
         for attempt in range(3):
             try:
-                chat = LlmChat(
-                    api_key=EMERGENT_LLM_KEY,
-                    session_id=f"gen-{uuid.uuid4().hex}-{idx}",
-                    system_message="You are a high-end fashion designer AI.",
-                )
-                chat.with_model("gemini", model_id).with_params(modalities=["image", "text"])
-                msg = UserMessage(
-                    text=prompt + f" Variation {idx + 1}: explore a different silhouette or styling.",
-                    file_contents=[ImageContent(b) for b in fabric_b64_list],
-                )
-                _text, images = await chat.send_message_multimodal_response(msg)
-                if images:
-                    return images[0]["data"]
-                return None
+                b64 = await asyncio.to_thread(_blocking_call)
+                return b64
             except Exception as e:
                 err = str(e).lower()
-                if "concurrency" in err or "rate" in err or "429" in err:
+                if "429" in err or "resource_exhausted" in err or "rate" in err or "quota" in err:
+                    logger.warning(f"Generation {idx} attempt {attempt + 1} throttled: {str(e)[:180]}")
                     await asyncio.sleep(1.5 * (attempt + 1))
                     continue
-                logger.error(f"Generation {idx} failed: {e}")
+                logger.error(f"Generation {idx} failed: {str(e)[:300]}")
                 return None
-        logger.error(f"Generation {idx} exhausted retries (concurrency).")
+        logger.error(f"Generation {idx} exhausted retries (rate/quota).")
         return None
 
 
@@ -402,7 +425,9 @@ async def generate(req: GenerationRequest, request: Request):
     results = await asyncio.gather(*tasks)
     images = [img for img in results if img]
     if not images:
-        raise HTTPException(status_code=500, detail="Image generation failed. Please try again.")
+        if not gemini_client:
+            raise HTTPException(status_code=503, detail="Image generation is not configured. GEMINI_API_KEY is missing on the server.")
+        raise HTTPException(status_code=502, detail="Image generation failed — Gemini quota may be exhausted or the service is temporarily unavailable. Please try again shortly or enable billing on your Google Cloud project.")
 
     # Charge proportionally: only deduct full credits if at least half the images were produced.
     base_cost = CREDITS_PER_GENERATION if len(images) >= (IMAGES_PER_GENERATION // 2 + 1) else 1
